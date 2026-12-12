@@ -79,12 +79,59 @@ def render_markdown(r: Report) -> str:
     return "\n".join(lines) + "\n"
 
 
+_SARIF_LEVEL = {"critical": "error", "high": "error", "medium": "warning", "low": "note"}
+
+
+def render_sarif(r: Report) -> str:
+    """SARIF 2.1.0 for GitHub code scanning (upload-sarif) and other viewers."""
+    rules: dict[str, dict] = {}
+    results = []
+    for f in r.findings:
+        rules.setdefault(f.rule, {
+            "id": f.rule,
+            "name": f.rule,
+            "shortDescription": {"text": f.title},
+            "fullDescription": {"text": f.advice},
+            "defaultConfiguration": {"level": _SARIF_LEVEL[f.severity]},
+            "properties": {"severity": f.severity, "tags": ["security", "ai-agents"]},
+        })
+        hidden = "" if f.via == "raw" else f" (hidden via {f.via})"
+        results.append({
+            "ruleId": f.rule,
+            "level": _SARIF_LEVEL[f.severity],
+            "message": {"text": f"{f.title}{hidden}: {f.evidence} — {f.advice}"},
+            "locations": [{"physicalLocation": {
+                "artifactLocation": {"uri": f.path},
+                "region": {"startLine": max(1, f.line),
+                           "snippet": {"text": f.evidence}},
+            }}],
+            "properties": {"severity": f.severity, "via": f.via},
+        })
+    doc = {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {"driver": {
+                "name": "ctxbill",
+                "version": __version__,
+                "informationUri": "https://github.com/Sevens1733/ctxbill",
+                "rules": [rules[k] for k in sorted(rules)],
+            }},
+            "results": results,
+            "properties": {"grade": r.grade, "score": r.score,
+                           "totalTokensPerTurn": r.total_tokens},
+        }],
+    }
+    return json.dumps(doc, indent=2, ensure_ascii=False)
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="ctxbill",
                                 description="X-ray your agent setup: token tax, hidden "
                                             "instructions, and contradictions in one command.")
     p.add_argument("path", nargs="?", default=".", help="repo or file to scan (default: .)")
-    p.add_argument("--format", choices=["text", "json", "markdown"], default="text")
+    p.add_argument("--format", choices=["text", "json", "markdown", "sarif"], default="text",
+                   help="output format (sarif = GitHub code scanning)")
     p.add_argument("--fail-on", choices=["critical", "high", "medium", "never"], default="high",
                    help="exit 1 when a finding at/above this severity exists (default: high)")
     p.add_argument("--exclude", action="append", default=[], metavar="DIR",
@@ -101,6 +148,8 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(report.to_dict(), indent=2, ensure_ascii=False))
     elif args.format == "markdown":
         print(render_markdown(report))
+    elif args.format == "sarif":
+        print(render_sarif(report))
     else:
         print(render_text(report))
 

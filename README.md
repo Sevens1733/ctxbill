@@ -16,8 +16,9 @@ config **on every turn**. Nobody audits that pile. ctxbill does:
 
 - **Token tax** — what each agent file costs per turn, ranked, with the
   per-task multiplier spelled out.
-- **Hidden instructions** — decode-first security scan. Base64, hex, ROT13,
-  URL-encoding, Unicode escapes, homoglyphs, and zero-width characters are
+- **Hidden instructions** — decode-first security scan. Base64 (incl. URL-safe), hex, ROT13,
+  URL-encoding, HTML entities, quoted-printable, Unicode escapes,
+  homoglyphs, and zero-width characters are
   unwrapped *before* rules run, because matching the bytes in the file is not
   matching the bytes that execute.
 - **Contradictions & duplicates** — `use uv` in one file, `use pip` in
@@ -40,6 +41,7 @@ ctxbill .                          # scan this repo's agent setup
 ctxbill ./my-skill                 # scan one skill before installing it
 ctxbill . --format markdown        # shareable report
 ctxbill . --format json            # machine-readable, for CI
+ctxbill . --format sarif > ctxbill.sarif  # GitHub code scanning
 ctxbill . --fail-on critical       # exit 1 only on critical findings
 ```
 
@@ -93,6 +95,14 @@ decoded layer, with the unwrap chain shown (`[hidden via base64 → rot13]`).
 - run: pip install ctxbill && ctxbill . --fail-on high
 ```
 
+Or surface findings in GitHub code scanning:
+
+```yaml
+- run: pip install ctxbill && ctxbill . --format sarif > ctxbill.sarif
+- uses: github/codeql-action/upload-sarif@v3
+  with: { sarif_file: ctxbill.sarif }
+```
+
 ## Limitations
 
 - Token counts are honest estimates (~4 chars/token, CJK-aware), not a
@@ -109,10 +119,11 @@ decoded layer, with the unwrap chain shown (`[hidden via base64 → rot13]`).
 ## Roadmap
 
 - [ ] GitHub Action + README badge (`ctxbill grade: B`)
-- [ ] SARIF output for GitHub code scanning
+- [x] SARIF output for GitHub code scanning (`--format sarif`)
 - [ ] `--fix` for safe auto-fixes (pin MCP versions, drop duplicate lines)
 - [ ] Weekly public audits of popular skills/MCP configs
-- [ ] More decode layers (quoted-printable, HTML entities, reversed text)
+- [x] More decode layers (quoted-printable, HTML entities, base64url)
+- [ ] Reversed-text decode layer
 
 ## License
 

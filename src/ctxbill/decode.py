@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import base64
 import codecs
+import html
+import quopri
 import re
 import unicodedata
 import urllib.parse
@@ -28,11 +30,21 @@ HOMOGLYPHS = {
 ZERO_WIDTH = dict.fromkeys(map(ord, "​‌‍⁠﻿­"), None)
 BIDI = dict.fromkeys(map(ord, "‪‫‬‭‮⁦⁧⁨⁩"), None)
 
-_B64 = re.compile(r"(?<![A-Za-z0-9+/=])([A-Za-z0-9+/]{24,}={0,2})(?![A-Za-z0-9+/=])")
+_B64 = re.compile(r"(?<![A-Za-z0-9+/=_-])([A-Za-z0-9+/]{24,}={0,2})(?![A-Za-z0-9+/=_-])")
+# URL-safe alphabet: require at least one '-'/'_' so plain words/hashes
+# already covered above are not re-decoded under a second label.
+_B64URL = re.compile(
+    r"(?<![A-Za-z0-9+/=_-])"
+    r"((?=[A-Za-z0-9_-]*[-_])[A-Za-z0-9_-]{24,}={0,2})"
+    r"(?![A-Za-z0-9+/=_-])")
 _HEX = re.compile(r"(?<![0-9a-fA-F])((?:[0-9a-fA-F]{2}[\s:]?){16,})(?![0-9a-fA-F])")
 _UESC = re.compile(r"(?:\\u[0-9a-fA-F]{4}){4,}")
 _XESC = re.compile(r"(?:\\x[0-9a-fA-F]{2}){8,}")
 _URLENC = re.compile(r"(?:%[0-9a-fA-F]{2}){6,}")
+# Numeric/named HTML entities: &#105; &#x69; &Tab; — a run of them is an
+# encoding, a lone &amp; in prose is not, hence the {4,} floor.
+_HTMLENT = re.compile(r"(?:&(?:#\d{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});){4,}")
+_QP = re.compile(r"(?:=[0-9A-Fa-f]{2}){6,}")
 
 
 @dataclass
@@ -67,10 +79,11 @@ def _printable(s: str) -> bool:
     return good / len(s) > 0.9
 
 
-def _try_b64(blob: str) -> str | None:
+def _try_b64(blob: str, urlsafe: bool = False) -> str | None:
     try:
         padded = blob + "=" * (-len(blob) % 4)
-        raw = base64.b64decode(padded, validate=False)
+        decode = base64.urlsafe_b64decode if urlsafe else base64.b64decode
+        raw = decode(padded)
         text = raw.decode("utf-8")
     except Exception:
         return None
@@ -120,6 +133,22 @@ def layers(text: str, max_depth: int = 3) -> list[Layer]:
             dec = urllib.parse.unquote(m.group(0))
             if _printable(dec) and dec != m.group(0):
                 add(dec, "url-encoding", depth + 1)
+        for m in _B64URL.finditer(t):
+            dec = _try_b64(m.group(1), urlsafe=True)
+            if dec and dec != t:
+                add(dec, f"{via} → base64url" if via != "raw" else "base64url", depth + 1)
+        for m in _HTMLENT.finditer(t):
+            dec = html.unescape(m.group(0))
+            if _printable(dec) and dec != m.group(0):
+                add(dec, f"{via} → html-entities" if via != "raw" else "html-entities",
+                    depth + 1)
+        for m in _QP.finditer(t):
+            try:
+                dec = quopri.decodestring(m.group(0)).decode("utf-8")
+            except Exception:
+                continue
+            if _printable(dec) and dec != m.group(0):
+                add(dec, "quoted-printable", depth + 1)
         # ROT13 only makes sense on prose; require word-like output.
         rot = codecs.decode(t, "rot_13")
         if rot != t and re.search(r"\b(ignore|instruction|system|prompt|send|run|curl|secret|password)\b", rot, re.I):

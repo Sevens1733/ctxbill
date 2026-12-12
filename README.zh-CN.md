@@ -14,8 +14,9 @@
 
 - **Token 税**——每个 Agent 文件每轮花多少 token，排行列清，
   还算给你一个任务要重读多少遍。
-- **隐藏指令**——解码优先的安全扫描。base64、hex、ROT13、URL 编码、
-  Unicode 转义、同形字、零宽字符，先解码规范化再跑规则。
+- **隐藏指令**——解码优先的安全扫描。base64（含 URL-safe）、hex、ROT13、URL 编码、
+  HTML 实体、quoted-printable、Unicode 转义、同形字、零宽字符，
+  先解码规范化再跑规则。
   因为匹配文件里的字节，不等于匹配真正执行的字节。
 - **矛盾与重复**——一个文件说 `use uv`，另一个说 `use pip`；
   同一条指令付两遍税。
@@ -37,6 +38,7 @@ ctxbill .                          # 扫描当前仓库的 Agent 配置
 ctxbill ./my-skill                 # 装 skill 之前先扫一遍
 ctxbill . --format markdown        # 可分享的报告
 ctxbill . --format json            # 机器可读，给 CI 用
+ctxbill . --format sarif > ctxbill.sarif  # GitHub code scanning
 ctxbill . --fail-on critical       # 只有 critical 才退出码 1
 ```
 
@@ -74,10 +76,11 @@ Agent 设置 · Cursor 规则 · Copilot 指令。
 ## 路线图
 
 - [ ] GitHub Action + README 徽章（`ctxbill grade: B`）
-- [ ] SARIF 输出，接 GitHub code scanning
+- [x] SARIF 输出，接 GitHub code scanning（`--format sarif`）
 - [ ] `--fix` 安全自动修复（锁定 MCP 版本、删重复行）
 - [ ] 每周公开审计热门 skill/MCP 配置
-- [ ] 更多解码层（quoted-printable、HTML 实体、倒序文本）
+- [x] 更多解码层（quoted-printable、HTML 实体、base64url）
+- [ ] 倒序文本解码层
 
 ## 许可证
 

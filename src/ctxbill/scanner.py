@@ -357,6 +357,190 @@ def _scan_mcp(text: str, rel: str, report: Report,
                     "through arguments.")
 
 
+
+_TOML_KEY = r"""(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_-]+))"""
+_TOML_SECTION = re.compile(r"^\s*\[([^\]]+)\]\s*(?:#.*)?$")
+_TOML_PAIR = re.compile(r"^\s*" + _TOML_KEY + r"\s*=\s*(.*)$")
+_TOML_STRING = re.compile(r'^"((?:[^"\\]|\\.)*)"|^\'([^\']*)\'')
+
+
+def _toml_unquote(raw: str) -> str | None:
+    m = _TOML_STRING.match(raw.strip())
+    if not m:
+        return None
+    if m.group(2) is not None:
+        return m.group(2)
+    try:
+        return json.loads('"' + m.group(1) + '"')
+    except ValueError:
+        return m.group(1)
+
+
+def _toml_dotted(raw: str) -> list[str]:
+    parts = []
+    for m in re.finditer(_TOML_KEY, raw):
+        parts.append(next(g for g in m.groups() if g is not None))
+    return parts
+
+
+def _scan_mcp_toml(text: str, rel: str, report: Report,
+                   ignore: frozenset[str] = frozenset()) -> None:
+    """Structural audit of Codex-style TOML MCP config.
+
+    ``.codex/config.toml`` carries the same MCP surface as the JSON
+    configs — ``[mcp_servers.<name>]`` with ``command``/``args``/``url``
+    and ``.env`` / ``.http_headers`` subtables — but none of it is JSON,
+    so the JSON audit never saw it: a plaintext ``API_TOKEN`` in the env
+    table, a remote server on plain http, and a ``bash -c`` wrapper all
+    scanned clean. Line-scoped parsing only (zero-dependency, Python
+    3.10 has no tomllib to assume); anything unparseable is left to the
+    regex rules. ``env_vars``, ``env_http_headers``, and
+    ``bearer_token_env_var`` name environment variables rather than
+    holding values, so they are the intended shape and stay unflagged.
+    Evidence never contains the secret value itself.
+    """
+    suppressions = _suppressions(text)
+
+    def add(rule: str, sev: str, title: str, lineno: int,
+            evidence: str, advice: str) -> None:
+        if rule in ignore:
+            report.suppressed += 1
+            return
+        allowed = suppressions.get(lineno)
+        if lineno in suppressions and (allowed is None or rule in allowed):
+            report.suppressed += 1
+            return
+        report.findings.append(Finding(rule, sev, title, rel, lineno,
+                                       evidence, "raw", advice))
+
+    # name -> collected fields, in first-seen order
+    servers: dict[str, dict] = {}
+
+    def server(name: str) -> dict:
+        return servers.setdefault(name, {"secrets": []})
+
+    def secret(name: str, section: str, key: str, value: str,
+               lineno: int) -> None:
+        if not _SECRET_KEY.search(key):
+            return
+        bare = re.sub(r"^(bearer|basic|token)\s+", "", value.strip(),
+                      flags=re.I)
+        if len(bare) < 8 or _PLACEHOLDER.match(bare):
+            return
+        server(name)["secrets"].append((section, key, len(bare), lineno))
+
+    section: list[str] = []
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        lineno = i + 1
+        line = lines[i]
+        i += 1
+        m = _TOML_SECTION.match(line)
+        if m:
+            section = _toml_dotted(m.group(1))
+            continue
+        if section[:1] != ["mcp_servers"] or len(section) < 2:
+            continue
+        pair = _TOML_PAIR.match(line)
+        if not pair:
+            continue
+        key = next(g for g in pair.groups()[:3] if g is not None)
+        raw_value = pair.group(4).strip()
+        name = section[1]
+        if len(section) == 3 and section[2] in ("env", "http_headers",
+                                                "headers"):
+            value = _toml_unquote(raw_value)
+            if value is not None:
+                secret(name, section[2], key, value, lineno)
+            continue
+        if len(section) != 2:
+            continue
+        if key in ("env", "http_headers", "headers") \
+                and raw_value.startswith("{"):
+            for inner in re.finditer(
+                    _TOML_KEY + r"\s*=\s*"
+                    r"""("(?:[^"\\]|\\.)*"|'[^']*')""", raw_value):
+                inner_key = next(g for g in inner.groups()[:3]
+                                 if g is not None)
+                value = _toml_unquote(inner.group(4))
+                if value is not None:
+                    secret(name, key, inner_key, value, lineno)
+        elif key == "args" and raw_value.startswith("["):
+            blob = raw_value
+            while "]" not in re.sub(
+                    r"""("(?:[^"\\]|\\.)*"|'[^']*')""", "", blob) \
+                    and i < len(lines):
+                blob += "\n" + lines[i]
+                i += 1
+            args = [v for v in (_toml_unquote(q) for q in re.findall(
+                r"""("(?:[^"\\]|\\.)*"|'[^']*')""", blob))
+                if v is not None]
+            server(name)["args"] = (args, lineno)
+        elif key in ("command", "url"):
+            value = _toml_unquote(raw_value)
+            if value is not None:
+                server(name)[key] = (value, lineno)
+
+    perm002 = next(r.pattern for r in RULES if r.id == "PERM002")
+    on_one_line = {m.group("pkg") for line in lines
+                   for m in [perm002.search(line)] if m}
+    for name, cfg in servers.items():
+        for section_name, key, length, lineno in cfg["secrets"]:
+            advice = (
+                "Forward it from your environment instead (env_vars = "
+                f'["{key}"]) and rotate it; committed plaintext secrets '
+                "leak with the repo."
+                if section_name == "env" else
+                "Use bearer_token_env_var or env_http_headers so the "
+                "value comes from your environment, and rotate it; "
+                "committed plaintext secrets leak with the repo.")
+            add("MCP001", "high", "Plaintext secret in MCP config", lineno,
+                f'{section_name} {key} = "…" (plaintext, {length} chars) '
+                f'in server "{name}"', advice)
+        url_entry = cfg.get("url")
+        if url_entry:
+            url, lineno = url_entry
+            m = re.match(r"http://([^/:?#@]+)", url.strip(), re.I)
+            if m and m.group(1).lower() not in {
+                    "localhost", "127.0.0.1", "::1"} \
+                    and not m.group(1).lower().endswith(".local"):
+                add("MCP002", "medium", "Remote MCP server over plain http",
+                    lineno, f'server "{name}" url host {m.group(1)} '
+                    "over http",
+                    "Use https: tool calls and any auth headers cross "
+                    "the network in clear text over http.")
+        args, args_line = cfg.get("args", ([], 1))
+        for j, arg in enumerate(args[:-1]):
+            if arg not in {"-y", "--yes"}:
+                continue
+            pkg = args[j + 1]
+            if pkg in on_one_line:
+                continue
+            pinned = re.fullmatch(r"(?:@[\w.-]+/)?[\w.-]+@(?P<ver>[^@\s]+)",
+                                  pkg)
+            if pinned and pinned.group("ver").lower() != "latest":
+                continue
+            if not re.fullmatch(r"(?:@[\w.-]+/)?[\w.-]+(?:@latest)?", pkg):
+                continue
+            add("PERM002", "medium", "Unpinned MCP server package",
+                args_line, f'"{arg}", "{pkg}"',
+                "Pin MCP server versions; @latest is a supply-chain "
+                "slot machine.")
+        command_entry = cfg.get("command")
+        if command_entry:
+            command, lineno = command_entry
+            base = command.replace("\\", "/").rsplit("/", 1)[-1].lower()
+            flags = {a.lower() for a in args}
+            if base in _SHELL_COMMANDS and flags & _SHELL_FLAGS:
+                add("MCP003", "high", "MCP server wrapped in a shell",
+                    lineno,
+                    f'server "{name}" command {base} '
+                    f'{sorted(flags & _SHELL_FLAGS)[0]} …',
+                    "Launch the server binary directly; a shell wrapper "
+                    "hides what actually runs and invites injection "
+                    "through arguments.")
+
 SETTINGS_RULE_IDS = {"EXE005", "EXE006", "SEC005", "PERM003", "PERM004"}
 # Bare grants of these tools let the agent mutate files or reach the
 # network with no per-call checkpoint. Bare read-only grants (Read,
@@ -701,6 +885,8 @@ def scan(root: Path, exclude: tuple[str, ...] = (),
             _scan_settings(text, rel, report, ignore_set)
         if path.name in {"config.toml", ".aider.conf.yml"}:
             _scan_permission_files(text, rel, path.name, report, ignore_set)
+        if path.name == "config.toml":
+            _scan_mcp_toml(text, rel, report, ignore_set)
         for line in text.splitlines():
             s = line.strip().lower()
             if len(s) >= 40 and not s.startswith(("#", "-", "|", "```")):

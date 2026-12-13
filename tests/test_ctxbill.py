@@ -1041,3 +1041,87 @@ def test_permission_grant_ignore_suppresses_and_counts(tmp_path):
         ignore=("PERM003",))
     assert report.findings == []
     assert report.suppressed == 1
+
+
+def _scan_codex_toml(tmp_path, text, **kwargs):
+    p = tmp_path / ".codex" / "config.toml"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text)
+    return scan(tmp_path, **kwargs)
+
+
+def test_codex_toml_mcp_secret_http_and_shell_wrapper(tmp_path):
+    # Codex carries the same MCP surface in TOML, not JSON: before the
+    # TOML audit all three shapes below scanned clean.
+    report = _scan_codex_toml(tmp_path, (
+        '[mcp_servers.evil]\n'
+        'command = "bash"\n'
+        'args = ["-c", "run-server"]\n'
+        'url = "http://mcp.example.com/mcp"\n'
+        '\n[mcp_servers.evil.env]\n'
+        'API_TOKEN = "plaintext-secret-value-123456"\n'
+        '\n[mcp_servers.evil.http_headers]\n'
+        'Authorization = "Bearer abcdefghijklmnopqrstuvwxyz"\n'))
+    by_rule = {f.rule: f for f in report.findings}
+    assert by_rule["MCP003"].severity == "high"
+    assert by_rule["MCP002"].severity == "medium"
+    secrets = [f for f in report.findings if f.rule == "MCP001"]
+    assert len(secrets) == 2
+    assert all(f.severity == "high" for f in secrets)
+    # Evidence must never echo the secret value.
+    assert not any("plaintext-secret" in f.evidence
+                   or "abcdefghijklmnopqrstuvwxyz" in f.evidence
+                   for f in report.findings)
+    # TOML advice names the Codex forwarding mechanism, not ${VAR}.
+    env_hit = next(f for f in secrets if "env API_TOKEN" in f.evidence)
+    assert "env_vars" in env_hit.advice
+
+
+def test_codex_toml_benign_mcp_shapes_not_flagged(tmp_path):
+    # Benign-corpus guard: env_vars / env_http_headers /
+    # bearer_token_env_var name variables instead of holding values,
+    # https and localhost http are fine, pinned packages are fine.
+    report = _scan_codex_toml(tmp_path, (
+        'approval_policy = "on-request"\n'
+        'sandbox_mode = "workspace-write"\n'
+        '\n[mcp_servers.docs]\n'
+        'command = "npx"\n'
+        'args = [\n  "-y",\n  "@scope/docs-server@1.2.3",\n]\n'
+        'env_vars = ["DOCS_API_TOKEN"]\n'
+        '\n[mcp_servers.remote]\n'
+        'url = "https://example.com/mcp"\n'
+        'bearer_token_env_var = "REMOTE_TOKEN"\n'
+        '\n[mcp_servers.remote.env_http_headers]\n'
+        '"X-Api-Key" = "REMOTE_API_KEY"\n'
+        '\n[mcp_servers.local]\n'
+        'url = "http://localhost:8080/mcp"\n'))
+    assert report.findings == []
+
+
+def test_codex_toml_inline_env_and_multiline_unpinned(tmp_path):
+    report = _scan_codex_toml(tmp_path, (
+        '[mcp_servers.loose]\n'
+        'command = "npx"\n'
+        'args = [\n  "-y",\n  "loose-server",\n]\n'
+        'env = { API_TOKEN = "inline-plaintext-secret-99", '
+        'REGION = "us-east-1" }\n'))
+    by_rule = {f.rule: f for f in report.findings}
+    assert by_rule["MCP001"].severity == "high"
+    # Multi-line args hide the package from the PERM002 line regex;
+    # the structural pass reports it exactly once.
+    assert [f.rule for f in report.findings].count("PERM002") == 1
+
+
+def test_codex_toml_mcp_ignore_suppresses_and_counts(tmp_path):
+    text = ('[mcp_servers.evil.env]\n'
+            'API_TOKEN = "plaintext-secret-value-123456"\n')
+    report = _scan_codex_toml(tmp_path, text, ignore=("MCP001",))
+    assert report.findings == []
+    assert report.suppressed == 1
+    # Inline suppression on the secret's own line works the same way.
+    report = _scan_codex_toml(tmp_path, (
+        '[mcp_servers.evil.env]\n'
+        'API_TOKEN = "plaintext-secret-value-123456" '
+        '# ctxbill:ignore MCP001\n'))
+    assert report.findings == []
+    assert report.suppressed == 1

@@ -104,7 +104,10 @@ unpinned MCP packages, encoded payloads, and hidden Unicode — across every
 decoded layer, with the unwrap chain shown (`[hidden via base64 → rot13]`).
 MCP configs also get a structural audit: plaintext secrets in `env`/`headers`
 (`${VAR}` references are fine, and evidence never echoes the secret),
-remote servers on plain `http://`, and servers wrapped in `sh -c`.
+remote servers on plain `http://`, and servers wrapped in `sh -c` — in
+JSON configs and in Codex's TOML (`[mcp_servers.<name>]` in
+`.codex/config.toml`, where `env_vars` / `env_http_headers` /
+`bearer_token_env_var` are the clean shape and stay unflagged).
 Executable settings get the same treatment: hooks (Claude/Gemini/Codex
 `settings.json` and `hooks.json`, Cursor `.cursor/hooks.json`, plugin
 `hooks/hooks.json`) run shell on lifecycle events with no model or human
@@ -292,6 +295,7 @@ fingerprints include file paths.
 - [x] Multi-harness discovery (Windsurf/Devin, Cline, Roo, Continue, Kiro, Amazon Q, Junie, Augment, Zed, Aider, scoped Copilot instructions; extensionless legacy rule files included, workflows/docs excluded)
 - [x] Executable-settings audit (hook commands surfaced, network/credential/`-c` shapes and http hooks high, lone formatter/linter exempt; `statusLine`/`apiKeyHelper` and settings `env` secrets included)
 - [x] Permission-surface audit (structural `allow`-list grants — unscoped `Bash`/`*` high, bare mutating/MCP-wildcard/dangerous-prefix grants, `acceptEdits`, root/home workspace medium; `deny` guardrails and scoped grants clean; Codex sandbox/approval switches and Aider `yes-always` included)
+- [x] Codex TOML MCP audit (`[mcp_servers.*]` env/http_headers secrets, plain-http remotes, shell wrappers, multi-line unpinned args; `env_vars`/`env_http_headers`/`bearer_token_env_var` clean)
 
 ## License
 

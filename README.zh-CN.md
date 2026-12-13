@@ -70,7 +70,9 @@ Zed（`.rules`）、Aider（`CONVENTIONS.md`、`.aider.conf.yml`）。目录型
 编码载荷、隐藏 Unicode——每一层解码后都扫，并标出解包链
 （`[hidden via base64 → rot13]`）。MCP 配置另做结构化审计：
 `env`/`headers` 里的明文密钥（`${VAR}` 引用没事，证据里永不回显密钥本身）、
-走明文 `http://` 的远程服务、用 `sh -c` 包装的服务命令。可执行设置同理：
+走明文 `http://` 的远程服务、用 `sh -c` 包装的服务命令——JSON 配置与
+Codex 的 TOML（`.codex/config.toml` 里的 `[mcp_servers.<name>]`，其中
+`env_vars`/`env_http_headers`/`bearer_token_env_var` 是干净形态、不报）都审。可执行设置同理：
 hooks（Claude/Gemini/Codex 的 `settings.json` 与 `hooks.json`、Cursor 的
 `.cursor/hooks.json`、插件的 `hooks/hooks.json`）在生命周期事件上无模型、
 无人审查地跑 shell，所以每条 hook 命令都会显形——网络/凭据/解释器 `-c`
@@ -230,6 +232,7 @@ GitHub Action 里传 `baseline: ctxbill-baseline.json` 即可。基线内的
 - [x] 多 harness 发现面（Windsurf/Devin、Cline、Roo、Continue、Kiro、Amazon Q、Junie、Augment、Zed、Aider、Copilot 作用域指令；无扩展名旧规则文件纳入，workflows/文档排除）
 - [x] 可执行设置审计（hook 命令显形，网络/凭据/`-c` 形态与 http hook 记 high，单独格式化/lint 豁免；含 `statusLine`/`apiKeyHelper` 与 settings `env` 密钥）
 - [x] 权限面审计（结构化审 `allow` 名单：无作用域 `Bash`/`*` 记 high，裸写文件/MCP 通配/危险前缀授予、`acceptEdits`、根/家目录工作区记 medium；`deny` 护栏与作用域授予不报；含 Codex 沙箱/审批开关与 Aider `yes-always`）
+- [x] Codex TOML MCP 审计（`[mcp_servers.*]` 的 env/http_headers 明文密钥、明文 http 远程、shell 包装、多行未锁定 args；`env_vars`/`env_http_headers`/`bearer_token_env_var` 不报）
 
 ## 许可证
 

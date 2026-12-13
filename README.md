@@ -4,6 +4,7 @@
 contradictions in one command.**
 
 [![CI](https://github.com/Sevens1733/ctxbill/actions/workflows/ci.yml/badge.svg)](https://github.com/Sevens1733/ctxbill/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/ctxbill)](https://pypi.org/project/ctxbill/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [中文说明](README.zh-CN.md)
 
@@ -29,11 +30,10 @@ Deterministic, offline, zero dependencies, no API key. Same input, same verdict.
 ## Install
 
 ```bash
-uvx --from git+https://github.com/Sevens1733/ctxbill ctxbill .   # try it, installs nothing
-pip install git+https://github.com/Sevens1733/ctxbill            # or keep it around
+uvx ctxbill .        # try it, installs nothing
+pip install ctxbill  # or keep it around
 ```
 
-PyPI release is in flight; once it lands this becomes plain `uvx ctxbill .`.
 
 ## Quick start
 
@@ -153,7 +153,7 @@ Or plain pip, no Action:
 ```yaml
 - uses: actions/setup-python@v5
   with: { python-version: "3.12" }
-- run: pip install git+https://github.com/Sevens1733/ctxbill && ctxbill . --fail-on high
+- run: pip install ctxbill
 ```
 
 ### pre-commit
@@ -188,7 +188,7 @@ Commit `badge.json` (refresh it in CI) and show your grade:
 Or surface findings in GitHub code scanning:
 
 ```yaml
-- run: pip install git+https://github.com/Sevens1733/ctxbill && ctxbill . --format sarif > ctxbill.sarif
+- run: pip install ctxbill
 - uses: github/codeql-action/upload-sarif@v3
   with: { sarif_file: ctxbill.sarif }
 ```

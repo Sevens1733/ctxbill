@@ -3,6 +3,7 @@
 **给你的 Agent 配置开账单——token 税、隐藏指令、指令矛盾，一条命令全查清。**
 
 [![CI](https://github.com/Sevens1733/ctxbill/actions/workflows/ci.yml/badge.svg)](https://github.com/Sevens1733/ctxbill/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/ctxbill)](https://pypi.org/project/ctxbill/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [English](README.md)
 
@@ -27,11 +28,10 @@
 ## 安装
 
 ```bash
-uvx --from git+https://github.com/Sevens1733/ctxbill ctxbill .   # 免安装试用
-pip install git+https://github.com/Sevens1733/ctxbill            # 或装下来长期用
+uvx ctxbill .        # 免安装试用
+pip install ctxbill  # 或常驻安装
 ```
 
-PyPI 版正在路上，上线后就是一条 `uvx ctxbill .`。
 
 ## 快速开始
 
@@ -115,7 +115,7 @@ steps:
 ```yaml
 - uses: actions/setup-python@v5
   with: { python-version: "3.12" }
-- run: pip install git+https://github.com/Sevens1733/ctxbill && ctxbill . --fail-on high
+- run: pip install ctxbill  # 或常驻安装
 ```
 
 ### pre-commit

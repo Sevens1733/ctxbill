@@ -89,7 +89,7 @@ permissions:
   pull-requests: write
 steps:
   - uses: actions/checkout@v4
-  - uses: Sevens1733/ctxbill@main
+  - uses: Sevens1733/ctxbill@v0.2.0
     with:
       fail-on: high        # critical | high | medium | never
 ```
@@ -119,7 +119,7 @@ steps:
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/Sevens1733/ctxbill
-    rev: main   # 下个 release 发布后改钉版本号
+    rev: v0.2.0
     hooks:
       - id: ctxbill
         # args: [--fail-on, critical, --max-tokens, "4000"]

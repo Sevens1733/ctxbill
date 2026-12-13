@@ -90,8 +90,9 @@ agent settings · Copilot instructions (incl. scoped
 and the other harnesses' rule files: Windsurf/Devin (`.windsurf/rules/`,
 `.devin/rules/`, `.windsurfrules`), Cline (`.clinerules/`), Roo
 (`.roo/rules/`), Continue (`.continue/rules/`), Kiro (`.kiro/steering/`),
-Amazon Q (`.amazonq/rules/`), Junie, Augment, Zed (`.rules`), and Aider
-(`CONVENTIONS.md`, `.aider.conf.yml`). Directory-scoped rules are scanned
+Amazon Q (`.amazonq/rules/`), Junie, Augment, Zed (`.rules`), Aider
+(`CONVENTIONS.md`, `.aider.conf.yml`), and OpenCode (`opencode.json` /
+`opencode.jsonc`, `.opencode/` agents, commands, and skills). Directory-scoped rules are scanned
 for findings but not taxed every turn — they only load when their scope
 matches. `.github/workflows/` and ordinary docs are not agent surface and
 are never scanned.
@@ -123,6 +124,14 @@ mutating tools, MCP wildcards, dangerous `Bash(rm:*)`-style prefixes,
 scoped grants like `Bash(git status:*)` stay clean. The same audit covers
 Codex `.codex/config.toml` (`sandbox_mode = "danger-full-access"` high,
 `approval_policy = "never"` medium) and Aider `yes-always: true`.
+OpenCode's `mcp` block gets the MCP audit too (argv-array `command`,
+`environment` secrets — `{env:VAR}` references are clean), plus the
+grants that widen past its defaults (`external_directory: "allow"`,
+read patterns re-allowing `.env`-style credential files) and unpinned
+`plugin` packages, which execute inside the agent process. JSONC is
+parsed properly throughout: comments and trailing commas in
+`opencode.jsonc`, `.vscode/mcp.json`, or a hand-commented Cursor config
+no longer switch the structural audit off.
 
 ## CI
 
@@ -296,6 +305,7 @@ fingerprints include file paths.
 - [x] Executable-settings audit (hook commands surfaced, network/credential/`-c` shapes and http hooks high, lone formatter/linter exempt; `statusLine`/`apiKeyHelper` and settings `env` secrets included)
 - [x] Permission-surface audit (structural `allow`-list grants — unscoped `Bash`/`*` high, bare mutating/MCP-wildcard/dangerous-prefix grants, `acceptEdits`, root/home workspace medium; `deny` guardrails and scoped grants clean; Codex sandbox/approval switches and Aider `yes-always` included)
 - [x] Codex TOML MCP audit (`[mcp_servers.*]` env/http_headers secrets, plain-http remotes, shell wrappers, multi-line unpinned args; `env_vars`/`env_http_headers`/`bearer_token_env_var` clean)
+- [x] OpenCode + JSONC audit (`opencode.json(c)` / `.opencode/` discovery, `mcp` argv/`environment` audit with `{env:VAR}` clean, `external_directory`/credential-read grants and unpinned plugins flagged; comments/trailing commas no longer disable structural audits)
 
 ## License
 

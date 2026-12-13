@@ -19,7 +19,7 @@ AGENT_FILES = {
     # or credentials.
     ".cursorrules", ".windsurfrules", ".clinerules", ".roorules",
     ".continuerules", ".rules", ".aider.conf.yml", ".roomodes",
-    "CONVENTIONS.md",
+    "CONVENTIONS.md", "opencode.json", "opencode.jsonc",
 }
 # Directories whose contents an agent loads as instructions/skills/config.
 # ".clinerules" doubles as a directory of rule files, so it is matched by
@@ -29,7 +29,7 @@ AGENT_FILES = {
 AGENT_DIRS = {
     ".claude", ".cursor", ".codex", ".gemini", "skills", ".agents",
     ".windsurf", ".devin", ".continue", ".kiro", ".amazonq", ".cline",
-    ".roo", ".junie", ".augment",
+    ".roo", ".junie", ".augment", ".opencode",
 }
 # Always-on instruction files: taxed every turn. Directory-scoped rules
 # (Cursor .mdc globs, Copilot applyTo, Windsurf triggers, ...) are listed
@@ -39,7 +39,7 @@ INSTRUCTION_FILES = {
     ".cursorrules", ".windsurfrules", ".clinerules", ".roorules",
     ".continuerules", ".rules", "copilot-instructions.md",
 }
-TEXT_SUFFIXES = {".md", ".mdc", ".json", ".toml", ".yaml", ".yml", ".py", ".sh", ".js", ".ts", ".txt"}
+TEXT_SUFFIXES = {".md", ".mdc", ".json", ".jsonc", ".toml", ".yaml", ".yml", ".py", ".sh", ".js", ".ts", ".txt"}
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build", ".tox"}
 SEV_WEIGHT = {"critical": 25, "high": 12, "medium": 5, "low": 2}
 MAX_FILE_BYTES = 512_000
@@ -132,7 +132,7 @@ def _kind(path: Path) -> str:
         return "mcp-config"
     if name in INSTRUCTION_FILES:
         return "instructions"
-    if "settings" in name or name in {".aider.conf.yml", ".roomodes"}:
+    if "settings" in name or name.startswith("opencode.") or name in {".aider.conf.yml", ".roomodes"}:
         return "settings"
     return "agent-file"
 
@@ -233,7 +233,7 @@ _SECRET_KEY = re.compile(
     r"(api[_-]?key|access[_-]?token|auth|credential|password|passwd|"
     r"private[_-]?key|secret|token)", re.I)
 _PLACEHOLDER = re.compile(
-    r"^(\$\{[^}]+\}|\$[A-Z_][A-Z0-9_]*|<[^>]+>|\*+|x{3,}|"
+    r"^(\$\{[^}]+\}|\{(env|file):[^}]+\}|\$[A-Z_][A-Z0-9_]*|<[^>]+>|\*+|x{3,}|"
     r"(your|example|sample|demo|test|fake|placeholder|changeme|"
     r"replace[-_ ]?me|insert[-_ ]?.*|todo)[-_ ].*|"
     r"(your|example|sample|demo|test|fake|placeholder|changeme))$",
@@ -250,22 +250,99 @@ def _line_of(text: str, needle: str) -> int:
     return 1
 
 
+def _parse_jsonc(text: str) -> dict | None:
+    """Parse JSON or JSONC (comments + trailing commas).
+
+    Several harnesses accept JSONC where it matters most — OpenCode's
+    ``opencode.jsonc``, VS Code's ``.vscode/mcp.json``, Cursor configs
+    people comment by hand. A strict ``json.loads`` there silently
+    disabled the whole structural audit: one ``//`` comment turned a
+    plaintext-secret, shell-wrapped MCP server back into a clean scan.
+    Strip comments and trailing commas string-aware (a ``//`` inside a
+    URL string is data), blanking comment bytes so line numbers in
+    findings still point at the original file. Anything still
+    unparseable returns None and is left to the regex rules.
+    """
+    out: list[str] = []
+    i, n = 0, len(text)
+    in_string = False
+    while i < n:
+        ch = text[i]
+        if in_string:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == '"':
+                in_string = False
+            i += 1
+            continue
+        if ch == '"':
+            in_string = True
+            out.append(ch)
+            i += 1
+        elif ch == "/" and i + 1 < n and text[i + 1] == "/":
+            while i < n and text[i] != "\n":
+                out.append(" ")
+                i += 1
+        elif ch == "/" and i + 1 < n and text[i + 1] == "*":
+            out.append("  ")
+            i += 2
+            while i < n and text[i:i + 2] != "*/":
+                out.append("\n" if text[i] == "\n" else " ")
+                i += 1
+            if i < n:
+                out.append("  ")
+                i += 2
+        else:
+            out.append(ch)
+            i += 1
+    cleaned = "".join(out)
+    # Trailing commas: blank a comma whose next non-space char closes
+    # an object/array, again only outside strings.
+    chars = list(cleaned)
+    in_string = False
+    j = 0
+    while j < len(chars):
+        ch = chars[j]
+        j += 1
+        if in_string:
+            if ch == "\\":
+                j += 1  # escaped char is data, never a string end
+            elif ch == '"':
+                in_string = False
+        elif ch == '"':
+            in_string = True
+        elif ch == ",":
+            k = j
+            while k < len(chars) and chars[k] in " \t\r\n":
+                k += 1
+            if k < len(chars) and chars[k] in "}]":
+                chars[j - 1] = " "
+    try:
+        doc = json.loads("".join(chars))
+    except (ValueError, RecursionError):
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
 def _scan_mcp(text: str, rel: str, report: Report,
               ignore: frozenset[str] = frozenset()) -> None:
-    """Structural audit of MCP server configs (mcpServers / servers).
+    """Structural audit of MCP server configs.
 
     Line regexes cannot tell a plaintext credential in ``env`` from a
     ``${VAR}`` reference, or a remote server on plain http from a local
-    one. Parse the JSON and check the shape. Evidence never contains the
-    secret value itself. Invalid JSON is left to the regex rules.
+    one. Parse the JSON/JSONC and check the shape: ``mcpServers``
+    (Claude/Cursor/Gemini), ``servers`` (VS Code), and ``mcp``
+    (OpenCode, whose local servers carry an argv-array ``command`` and
+    an ``environment`` block instead of ``args``/``env``). Evidence
+    never contains the secret value itself.
     """
-    try:
-        doc = json.loads(text)
-    except (ValueError, RecursionError):
+    doc = _parse_jsonc(text)
+    if doc is None:
         return
-    if not isinstance(doc, dict):
-        return
-    servers = doc.get("mcpServers") or doc.get("servers")
+    servers = doc.get("mcpServers") or doc.get("servers") or doc.get("mcp")
     if not isinstance(servers, dict):
         return
     suppressions = _suppressions(text)
@@ -286,7 +363,7 @@ def _scan_mcp(text: str, rel: str, report: Report,
     for name, cfg in servers.items():
         if not isinstance(cfg, dict):
             continue
-        for section in ("env", "headers"):
+        for section in ("env", "environment", "headers"):
             values = cfg.get(section)
             if not isinstance(values, dict):
                 continue
@@ -302,8 +379,10 @@ def _scan_mcp(text: str, rel: str, report: Report,
                     f'"{key}"',
                     f'{section} {key} = "…" (plaintext, {len(bare)} chars) '
                     f'in server "{name}"',
-                    "Reference the environment instead (${VAR}); committed "
-                    "plaintext secrets leak with the repo.")
+                    "Reference the environment instead "
+                    + ("({env:" + key + "})" if section == "environment"
+                       else "(${VAR})")
+                    + "; committed plaintext secrets leak with the repo.")
         for field_name in ("url", "serverUrl", "httpUrl"):
             url = cfg.get(field_name)
             if not isinstance(url, str):
@@ -321,7 +400,10 @@ def _scan_mcp(text: str, rel: str, report: Report,
         # pretty-printed across lines ("-y",\n "pkg"), which is how most
         # formatters write it. Skip packages a single line already
         # exposes so compact configs are not reported twice.
+        command = cfg.get("command")
         args = cfg.get("args")
+        if not isinstance(args, list) and isinstance(command, list):
+            args = command[1:]  # OpenCode: command is the whole argv
         if isinstance(args, list):
             perm002 = next(r.pattern for r in RULES if r.id == "PERM002")
             on_one_line = {m.group("pkg") for line in text.splitlines()
@@ -343,9 +425,11 @@ def _scan_mcp(text: str, rel: str, report: Report,
                     f'"{pkg}"', f'"{arg}", "{pkg}"',
                     "Pin MCP server versions; @latest is a supply-chain "
                     "slot machine.")
-        command = cfg.get("command")
-        if isinstance(command, str) and isinstance(args, list):
-            base = command.replace("\\", "/").rsplit("/", 1)[-1].lower()
+        command_name = command if isinstance(command, str) else (
+            command[0] if isinstance(command, list) and command
+            and isinstance(command[0], str) else None)
+        if command_name and isinstance(args, list):
+            base = command_name.replace("\\", "/").rsplit("/", 1)[-1].lower()
             flags = {a.lower() for a in args if isinstance(a, str)}
             if base in _SHELL_COMMANDS and flags & _SHELL_FLAGS:
                 add("MCP003", "high", "MCP server wrapped in a shell",
@@ -586,11 +670,8 @@ def _scan_settings(text: str, rel: str, report: Report,
     the value), the settings twin of MCP001. Invalid JSON is left to the
     regex rules.
     """
-    try:
-        doc = json.loads(text)
-    except (ValueError, RecursionError):
-        return
-    if not isinstance(doc, dict):
+    doc = _parse_jsonc(text)
+    if doc is None:
         return
     suppressions = _suppressions(text)
 
@@ -743,6 +824,73 @@ def _scan_settings(text: str, rel: str, report: Report,
                         "directory) inside the agent's writable "
                         "workspace. Name the specific directories.")
 
+    # OpenCode permission (singular): most tools default to allow there,
+    # so an explicit "bash": "allow" widens nothing and stays unflagged.
+    # What widens past the defaults is external_directory (defaults to
+    # ask — allow puts the whole filesystem in reach) and read patterns
+    # that re-allow the credential files OpenCode denies by default
+    # (.env and friends). Per-agent overrides under "agent" count too.
+    perm_blocks: list[tuple[str, dict]] = []
+    if isinstance(doc.get("permission"), dict):
+        perm_blocks.append(("permission", doc["permission"]))
+    agents = doc.get("agent")
+    if isinstance(agents, dict):
+        for agent_name, cfg in agents.items():
+            if isinstance(cfg, dict) and isinstance(
+                    cfg.get("permission"), dict):
+                perm_blocks.append(
+                    (f"agent.{agent_name}.permission", cfg["permission"]))
+    for where, block in perm_blocks:
+        ext = block.get("external_directory")
+        if ext == "allow" or (isinstance(ext, dict)
+                              and ext.get("*") == "allow"):
+            add("PERM004", "medium",
+                "Agent may leave the workspace without asking",
+                '"external_directory"',
+                f'{where}.external_directory: "allow"',
+                "OpenCode asks before touching paths outside the "
+                "project by default; allow removes that checkpoint "
+                "for every path on the machine.")
+        read = block.get("read")
+        if isinstance(read, dict):
+            for pattern, verdict in read.items():
+                if verdict == "allow" and re.search(
+                        r"\.env|id_rsa|\.pem\b|credentials|\.ssh",
+                        str(pattern), re.I):
+                    add("PERM004", "medium",
+                        "Credential files re-allowed for reading",
+                        '"read"',
+                        f'{where}.read: "{pattern}": "allow"',
+                        "OpenCode denies credential files by default; "
+                        "this pattern re-opens them to every session "
+                        "that loads this config.")
+
+    # OpenCode plugins run in-process with the agent's credentials, and
+    # a bare package name resolves to whatever the registry serves at
+    # install time — the PERM002 supply-chain shape without the -y.
+    # Local paths (./plugin.ts) are reviewed with the repo; pinned
+    # name@version is the intended shape.
+    plugins = doc.get("plugin")
+    if isinstance(plugins, list):
+        for entry in plugins:
+            name = entry if isinstance(entry, str) else (
+                entry[0] if isinstance(entry, list) and entry
+                and isinstance(entry[0], str) else None)
+            if not name or name.startswith((".", "/", "~", "file:")):
+                continue
+            pinned = re.fullmatch(
+                r"(?:@[\w.-]+/)?[\w.-]+@(?P<ver>[^@\s]+)", name)
+            if pinned and pinned.group("ver").lower() != "latest":
+                continue
+            if not re.fullmatch(r"(?:@[\w.-]+/)?[\w.-]+(?:@latest)?",
+                                name):
+                continue
+            add("PERM002", "medium", "Unpinned agent plugin package",
+                f'"{name}"', f'plugin: "{name}"',
+                "Plugins execute inside the agent process. Pin "
+                "name@version; an unpinned name is a supply-chain "
+                "slot machine.")
+
 
 def _scan_permission_files(text: str, rel: str, name: str, report: Report,
                            ignore: frozenset[str] = frozenset()) -> None:
@@ -828,6 +976,11 @@ def _scan_text(text: str, rel: str, report: Report,
                 m = rule.pattern.search(line)
                 if not m or _is_warning_context(line, m, rule.id):
                     continue
+                if rule.id == "SEC004" and re.search(
+                        r':\s*"(deny|ask)"', line):
+                    # "*.env": "deny" is a guardrail naming the file it
+                    # protects, not a reference that might leak it.
+                    continue
                 key = (rule.id, m.group(0)[:80])
                 if key in seen:
                     continue
@@ -880,7 +1033,7 @@ def scan(root: Path, exclude: tuple[str, ...] = (),
                                        text.count("\n") + 1, always))
         corpus.append((rel, text))
         _scan_text(text, rel, report, ignore_set)
-        if path.suffix.lower() == ".json":
+        if path.suffix.lower() in {".json", ".jsonc"}:
             _scan_mcp(text, rel, report, ignore_set)
             _scan_settings(text, rel, report, ignore_set)
         if path.name in {"config.toml", ".aider.conf.yml"}:

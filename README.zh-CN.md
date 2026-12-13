@@ -60,7 +60,8 @@ Agent 设置 · Copilot 指令（含作用域限定的
 `.devin/rules/`、`.windsurfrules`）、Cline（`.clinerules/`）、Roo
 （`.roo/rules/`）、Continue（`.continue/rules/`）、Kiro
 （`.kiro/steering/`）、Amazon Q（`.amazonq/rules/`）、Junie、Augment、
-Zed（`.rules`）、Aider（`CONVENTIONS.md`、`.aider.conf.yml`）。目录型
+Zed（`.rules`）、Aider（`CONVENTIONS.md`、`.aider.conf.yml`）、OpenCode
+（`opencode.json` / `opencode.jsonc`、`.opencode/` 下的 agents/commands/skills）。目录型
 作用域规则会扫发现、但不计入每轮税——它们只在作用域匹配时加载。
 `.github/workflows/` 与普通文档不是 Agent 表面，永不扫描。
 
@@ -85,7 +86,12 @@ high，裸的写文件/联网工具、MCP 通配、`Bash(rm:*)` 这类危险前�
 这类作用域授予不报。Codex 的 `.codex/config.toml`
 （`sandbox_mode = "danger-full-access"` 记 high、
 `approval_policy = "never"` 记 medium）与 Aider 的 `yes-always: true`
-也在审计内。
+也在审计内。OpenCode 的 `mcp` 块同样走 MCP 审计（argv 数组形态的
+`command`、`environment` 明文密钥，`{env:VAR}` 引用不报），外加超出其
+默认值的授予（`external_directory: "allow"`、把 `.env` 类凭据文件重新
+放行读取的 read 模式）与未锁定版本的 `plugin` 包（插件在 Agent 进程内
+执行）。JSONC 全程正确解析：`opencode.jsonc`、`.vscode/mcp.json` 或手工
+加了注释的 Cursor 配置里，注释与尾随逗号不再能关掉结构化审计。
 
 ## CI
 
@@ -233,6 +239,7 @@ GitHub Action 里传 `baseline: ctxbill-baseline.json` 即可。基线内的
 - [x] 可执行设置审计（hook 命令显形，网络/凭据/`-c` 形态与 http hook 记 high，单独格式化/lint 豁免；含 `statusLine`/`apiKeyHelper` 与 settings `env` 密钥）
 - [x] 权限面审计（结构化审 `allow` 名单：无作用域 `Bash`/`*` 记 high，裸写文件/MCP 通配/危险前缀授予、`acceptEdits`、根/家目录工作区记 medium；`deny` 护栏与作用域授予不报；含 Codex 沙箱/审批开关与 Aider `yes-always`）
 - [x] Codex TOML MCP 审计（`[mcp_servers.*]` 的 env/http_headers 明文密钥、明文 http 远程、shell 包装、多行未锁定 args；`env_vars`/`env_http_headers`/`bearer_token_env_var` 不报）
+- [x] OpenCode + JSONC 审计（`opencode.json(c)` / `.opencode/` 发现面，`mcp` argv/`environment` 审计且 `{env:VAR}` 不报，`external_directory`/凭据读取授予与未锁定插件记报；注释/尾随逗号不再关掉结构化审计）
 
 ## 许可证
 

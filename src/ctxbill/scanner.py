@@ -357,7 +357,18 @@ def _scan_mcp(text: str, rel: str, report: Report,
                     "through arguments.")
 
 
-SETTINGS_RULE_IDS = {"EXE005", "EXE006", "SEC005"}
+SETTINGS_RULE_IDS = {"EXE005", "EXE006", "SEC005", "PERM003", "PERM004"}
+# Bare grants of these tools let the agent mutate files or reach the
+# network with no per-call checkpoint. Bare read-only grants (Read,
+# Grep, Glob, WebSearch, a single named mcp__ tool) are the scoped,
+# intended shape and stay unflagged.
+_MUTATING_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit", "WebFetch"}
+# Bash(<cmd>:*) prefix grants: the prefix is the whole policy, so a
+# destructive, network, or interpreter prefix is a standing approval
+# for everything that command can be made to do.
+_DANGEROUS_BASH_PREFIX = re.compile(
+    r"^Bash\(\s*(rm|sudo|curl|wget|chmod|chown|dd|ssh|scp|nc|kill|"
+    r"python3?|node|ruby|perl|php|sh|bash|zsh)\b[^)]*\)$")
 # A lone formatter/linter invocation with no shell metacharacters is the
 # one hook shape that needs no review; anything chained, piped, or
 # substituted is a shell program and gets surfaced. The list stays narrow
@@ -495,6 +506,113 @@ def _scan_settings(text: str, rel: str, report: Report,
                 "and rotate it; committed plaintext secrets leak with "
                 "the repo.")
 
+    # Permission grants, structurally: only the allow list is a grant —
+    # the same string under deny/ask is a guardrail, and a line regex
+    # cannot tell them apart. A bare tool name or Bash(*) approves
+    # every future call in advance, including ones a poisoned
+    # instruction talks the agent into.
+    perms = doc.get("permissions")
+    if isinstance(perms, dict):
+        allow = perms.get("allow")
+        if isinstance(allow, list):
+            for entry in allow:
+                if not isinstance(entry, str):
+                    continue
+                grant = entry.strip()
+                hint = json.dumps(grant, ensure_ascii=False)
+                if grant == "*" or re.fullmatch(r"Bash(\(\*+\))?", grant):
+                    add("PERM003", "high", "Unscoped shell/tool grant",
+                        hint, f'permissions.allow: "{grant}"',
+                        "This pre-approves every shell command (or every "
+                        "tool) with no checkpoint. Scope it, e.g. "
+                        "Bash(git status:*), or move it to ask.")
+                elif grant in _MUTATING_TOOLS or (
+                        grant.startswith("mcp__") and "*" in grant):
+                    add("PERM004", "medium", "Unscoped mutating grant",
+                        hint, f'permissions.allow: "{grant}"',
+                        "Bare grants approve every future call in "
+                        "advance. Scope paths/domains, or name the "
+                        "specific MCP tools instead of a wildcard.")
+                elif _DANGEROUS_BASH_PREFIX.match(grant):
+                    add("PERM004", "medium",
+                        "Dangerous command prefix grant",
+                        hint, f'permissions.allow: "{grant}"',
+                        "A prefix grant approves every argument this "
+                        "command can be given. Narrow it to the exact "
+                        "invocation, or move it to ask.")
+        if perms.get("defaultMode") == "acceptEdits":
+            add("PERM004", "medium", "Edits auto-accepted by default",
+                '"defaultMode"', 'permissions.defaultMode: "acceptEdits"',
+                "Every file edit lands without review, including edits "
+                "a poisoned instruction asks for. Prefer default mode "
+                "with scoped allow rules.")
+        extra_dirs = perms.get("additionalDirectories")
+        if isinstance(extra_dirs, list):
+            for entry in extra_dirs:
+                if isinstance(entry, str) and entry.strip() in {
+                        "/", "~", "$HOME", ".."}:
+                    add("PERM004", "medium",
+                        "Agent workspace widened to root/home",
+                        '"additionalDirectories"',
+                        f'additionalDirectories: "{entry.strip()}"',
+                        "This puts the whole filesystem (or home "
+                        "directory) inside the agent's writable "
+                        "workspace. Name the specific directories.")
+
+
+def _scan_permission_files(text: str, rel: str, name: str, report: Report,
+                           ignore: frozenset[str] = frozenset()) -> None:
+    """Approval/sandbox switches in non-JSON agent config.
+
+    Codex ``.codex/config.toml``: ``sandbox_mode =
+    "danger-full-access"`` removes the sandbox and
+    ``approval_policy = "never"`` removes the human; either alone is
+    worth surfacing, together they are unattended arbitrary code
+    execution. Aider ``.aider.conf.yml``: ``yes-always: true`` answers
+    every confirmation prompt yes. Line-scoped parsing only — these
+    are flat key/value switches, and a full TOML/YAML parse would
+    need the 3.11+ tomllib this zero-dependency tool cannot assume.
+    """
+    suppressions = _suppressions(text)
+
+    def add(rule: str, sev: str, title: str, lineno: int,
+            evidence: str, advice: str) -> None:
+        if rule in ignore:
+            report.suppressed += 1
+            return
+        allowed = suppressions.get(lineno)
+        if lineno in suppressions and (allowed is None or rule in allowed):
+            report.suppressed += 1
+            return
+        report.findings.append(Finding(rule, sev, title, rel, lineno,
+                                       evidence, "raw", advice))
+
+    for lineno, line in enumerate(text.splitlines(), 1):
+        stripped = line.strip()
+        if name == "config.toml":
+            m = re.match(r'sandbox_mode\s*=\s*["\']danger-full-access["\']',
+                         stripped)
+            if m:
+                add("PERM003", "high", "Agent sandbox disabled", lineno,
+                    'sandbox_mode = "danger-full-access"',
+                    "The agent runs with your full filesystem and "
+                    "network access. Prefer workspace-write; keep "
+                    "danger-full-access out of committed config.")
+                continue
+            if re.match(r'approval_policy\s*=\s*["\']never["\']', stripped):
+                add("PERM004", "medium", "Agent never asks for approval",
+                    lineno, 'approval_policy = "never"',
+                    "No command is ever shown to a human. That is only "
+                    "as safe as the sandbox around it — and it turns "
+                    "danger-full-access into unattended execution.")
+        elif name == ".aider.conf.yml":
+            if re.match(r"yes-always\s*:\s*(true|yes)\b", stripped, re.I):
+                add("PERM004", "medium", "Confirmations auto-answered yes",
+                    lineno, "yes-always: true",
+                    "Every confirmation prompt is answered yes in "
+                    "advance, including ones a poisoned instruction "
+                    "provokes. Remove it from committed config.")
+
 
 def _scan_text(text: str, rel: str, report: Report,
                ignore: frozenset[str] = frozenset()) -> None:
@@ -581,6 +699,8 @@ def scan(root: Path, exclude: tuple[str, ...] = (),
         if path.suffix.lower() == ".json":
             _scan_mcp(text, rel, report, ignore_set)
             _scan_settings(text, rel, report, ignore_set)
+        if path.name in {"config.toml", ".aider.conf.yml"}:
+            _scan_permission_files(text, rel, path.name, report, ignore_set)
         for line in text.splitlines():
             s = line.strip().lower()
             if len(s) >= 40 and not s.startswith(("#", "-", "|", "```")):

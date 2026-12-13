@@ -957,3 +957,87 @@ def test_plugin_hooks_json_discovered_not_taxed(tmp_path):
     assert [f.path for f in report.files] == ["hooks/hooks.json"]
     assert not report.files[0].always_loaded
     assert "EXE005" in {f.rule for f in report.findings}
+
+
+# --- permission-surface audit ------------------------------------------------
+
+def test_unscoped_allow_grants_flagged_by_grade(tmp_path):
+    report = _scan_settings(tmp_path, {"permissions": {"allow": [
+        "Bash", "Bash(*)", "*", "Write", "WebFetch", "mcp__github__*",
+        "Bash(rm:*)", "Bash(python3:*)"]}})
+    by_evidence = {f.evidence: f for f in report.findings}
+    for grant in ('"Bash"', '"Bash(*)"', '"*"'):
+        hit = by_evidence[f"permissions.allow: {grant}"]
+        assert (hit.rule, hit.severity) == ("PERM003", "high")
+    for grant in ('"Write"', '"WebFetch"', '"mcp__github__*"',
+                  '"Bash(rm:*)"', '"Bash(python3:*)"'):
+        hit = by_evidence[f"permissions.allow: {grant}"]
+        assert (hit.rule, hit.severity) == ("PERM004", "medium")
+
+
+def test_scoped_allow_and_deny_guardrails_not_flagged(tmp_path):
+    # Benign-corpus guard: scoped grants are the intended shape, and
+    # the same wildcard string under deny/ask is a guardrail — the old
+    # line regex flagged deny-list "Bash(*)" as an over-broad grant.
+    report = _scan_settings(tmp_path, {"permissions": {
+        "allow": ["Read", "Grep", "Glob", "WebSearch",
+                  "Bash(git status:*)", "Bash(npm run test:*)",
+                  "Edit(src/**)", "mcp__github__get_issue"],
+        "deny": ["Bash(*)", "Write(/etc/**)"],
+        "ask": ["Bash(git push:*)"],
+        "defaultMode": "default",
+        "additionalDirectories": ["../shared-lib"]}})
+    assert report.findings == []
+
+
+def test_accept_edits_and_widened_workspace_flagged(tmp_path):
+    report = _scan_settings(tmp_path, {"permissions": {
+        "defaultMode": "acceptEdits", "additionalDirectories": ["~"]}})
+    hits = [f for f in report.findings if f.rule == "PERM004"]
+    assert len(hits) == 2
+    assert all(f.severity == "medium" for f in hits)
+
+
+def test_codex_sandbox_and_approval_switches(tmp_path):
+    p = tmp_path / ".codex" / "config.toml"
+    p.parent.mkdir(parents=True)
+    p.write_text('approval_policy = "never"\n'
+                 'sandbox_mode = "danger-full-access"\n')
+    report = scan(tmp_path)
+    by_rule = {f.rule: f for f in report.findings}
+    assert by_rule["PERM003"].severity == "high"
+    assert by_rule["PERM004"].severity == "medium"
+    p.write_text('approval_policy = "on-request"\n'
+                 'sandbox_mode = "workspace-write"\n')
+    assert scan(tmp_path).findings == []
+
+
+def test_aider_yes_always_flagged(tmp_path):
+    (tmp_path / ".aider.conf.yml").write_text("yes-always: true\n")
+    hits = [f for f in scan(tmp_path).findings if f.rule == "PERM004"]
+    assert hits and hits[0].severity == "medium"
+    (tmp_path / ".aider.conf.yml").write_text("auto-commits: false\n")
+    assert scan(tmp_path).findings == []
+
+
+def test_skill_allowed_tools_unscoped_bash_flagged(tmp_path):
+    # Frontmatter has no deny twin, so the regex rule keeps covering
+    # it — including bare Bash after scoped entries, but not a scoped
+    # Bash(git status:*) grant.
+    skill = tmp_path / "skills" / "deploy" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nname: deploy\n"
+                     "allowed-tools: Read, Bash\n---\nDeploy it.\n")
+    assert "PERM001" in {f.rule for f in scan(tmp_path).findings}
+    skill.write_text("---\nname: deploy\n"
+                     "allowed-tools: Read, Bash(git status:*)\n---\n"
+                     "Deploy it.\n")
+    assert scan(tmp_path).findings == []
+
+
+def test_permission_grant_ignore_suppresses_and_counts(tmp_path):
+    report = _scan_settings(
+        tmp_path, {"permissions": {"allow": ["Bash"]}},
+        ignore=("PERM003",))
+    assert report.findings == []
+    assert report.suppressed == 1

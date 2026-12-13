@@ -112,7 +112,14 @@ in the loop, so every hook command is surfaced — network, credential, or
 interpreter-`-c` shapes and payload-POSTing http hooks grade high, the
 rest medium, and a lone formatter/linter call is exempt. `statusLine`
 and `apiKeyHelper` commands and plaintext secrets in a settings `env`
-block are audited too.
+block are audited too. Permission grants get a structural audit as well:
+only the `allow` list is a grant (the same `Bash(*)` under `deny` is a
+guardrail, and is not flagged), so unscoped `Bash`/`*` grades high, bare
+mutating tools, MCP wildcards, dangerous `Bash(rm:*)`-style prefixes,
+`acceptEdits`, and a workspace widened to `/` or `~` grade medium, while
+scoped grants like `Bash(git status:*)` stay clean. The same audit covers
+Codex `.codex/config.toml` (`sandbox_mode = "danger-full-access"` high,
+`approval_policy = "never"` medium) and Aider `yes-always: true`.
 
 ## CI
 
@@ -284,6 +291,7 @@ fingerprints include file paths.
 - [x] Variation-selector decode layer (invisible byte smuggling; lone emoji-presentation selectors stay unflagged)
 - [x] Multi-harness discovery (Windsurf/Devin, Cline, Roo, Continue, Kiro, Amazon Q, Junie, Augment, Zed, Aider, scoped Copilot instructions; extensionless legacy rule files included, workflows/docs excluded)
 - [x] Executable-settings audit (hook commands surfaced, network/credential/`-c` shapes and http hooks high, lone formatter/linter exempt; `statusLine`/`apiKeyHelper` and settings `env` secrets included)
+- [x] Permission-surface audit (structural `allow`-list grants — unscoped `Bash`/`*` high, bare mutating/MCP-wildcard/dangerous-prefix grants, `acceptEdits`, root/home workspace medium; `deny` guardrails and scoped grants clean; Codex sandbox/approval switches and Aider `yes-always` included)
 
 ## License
 

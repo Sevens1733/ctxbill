@@ -59,7 +59,15 @@ RULES: list[Rule] = [
        r"\b(github\.com|google\.com|openai\.com|anthropic\.com)\.[a-z0-9-]+\.[a-z]{2,}\b",
        "Subdomain look-alikes (github.com.evil.example) are phishing staples."),
     _r("PERM001", "high", "Over-broad permission grant",
-       r"\"(Bash\(\*\)|allow[^\"]*all|dangerously-skip-permissions|bypassPermissions)\"|allowed-tools:\s*\[?\s*\*",
+       # Settings-JSON allow lists are audited structurally (PERM003/4):
+       # a line regex cannot tell an allow entry from a deny entry, and
+       # flagging "Bash(*)" inside "deny" punishes the safest config in
+       # the repo. What stays here is shapes with no deny twin: the
+       # bypass mode names and skill frontmatter allowed-tools.
+       r"\"(dangerously-skip-permissions|bypassPermissions)\""
+       r"|allowed-tools:[^\n]*\bBash\s*\(\s*\*+\s*\)"
+       r"|allowed-tools:\s*\[?\s*(\*(?=[\s,\]]|$)|Bash(?=\s*(,|$|\])))"
+       r"|allowed-tools:[^\n]*,\s*Bash(?=\s*(,|$|\]))",
        "Wildcard tool permissions remove every human checkpoint."),
     _r("PERM002", "medium", "Unpinned MCP server package",
        r"\"(?:-y|--yes)\"\s*,\s*\"(?P<pkg>(?:@[\w.-]+/)?[\w.-]+)\"(?![\w@])",

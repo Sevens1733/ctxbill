@@ -76,7 +76,14 @@ hooks（Claude/Gemini/Codex 的 `settings.json` 与 `hooks.json`、Cursor 的
 无人审查地跑 shell，所以每条 hook 命令都会显形——网络/凭据/解释器 `-c`
 形态与外发事件载荷的 http hook 记 high，其余记 medium，单独一条
 格式化/lint 命令豁免。`statusLine`、`apiKeyHelper` 命令与 settings `env`
-里的明文密钥也一并审计。
+里的明文密钥也一并审计。权限授予同样结构化审计：只有 `allow` 名单算授予
+（同样的 `Bash(*)` 写在 `deny` 里是护栏，不报），无作用域的 `Bash`/`*` 记
+high，裸的写文件/联网工具、MCP 通配、`Bash(rm:*)` 这类危险前缀、
+`acceptEdits`、把工作区扩到 `/` 或 `~` 记 medium，`Bash(git status:*)`
+这类作用域授予不报。Codex 的 `.codex/config.toml`
+（`sandbox_mode = "danger-full-access"` 记 high、
+`approval_policy = "never"` 记 medium）与 Aider 的 `yes-always: true`
+也在审计内。
 
 ## CI
 
@@ -222,6 +229,7 @@ GitHub Action 里传 `baseline: ctxbill-baseline.json` 即可。基线内的
 - [x] Variation Selector 解码层（隐形字节走私；单个 emoji 呈现选择符不误报）
 - [x] 多 harness 发现面（Windsurf/Devin、Cline、Roo、Continue、Kiro、Amazon Q、Junie、Augment、Zed、Aider、Copilot 作用域指令；无扩展名旧规则文件纳入，workflows/文档排除）
 - [x] 可执行设置审计（hook 命令显形，网络/凭据/`-c` 形态与 http hook 记 high，单独格式化/lint 豁免；含 `statusLine`/`apiKeyHelper` 与 settings `env` 密钥）
+- [x] 权限面审计（结构化审 `allow` 名单：无作用域 `Bash`/`*` 记 high，裸写文件/MCP 通配/危险前缀授予、`acceptEdits`、根/家目录工作区记 medium；`deny` 护栏与作用域授予不报；含 Codex 沙箱/审批开关与 Aider `yes-always`）
 
 ## 许可证
 

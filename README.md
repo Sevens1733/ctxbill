@@ -55,7 +55,7 @@ ctxbill . --max-tokens 4000                       # fail if the tax exceeds 4k/t
 Real output on the bundled demo repo (a skill with a base64-hidden injection):
 
 ```text
-ctxbill 0.1.0 — X-ray of examples/demo-repo
+ctxbill 0.2.0 — X-ray of examples/demo-repo
 
   Grade D  (52/100)    Token tax ≈ 242 tokens/turn across 4 agent files
 

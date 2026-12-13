@@ -4,8 +4,6 @@
 contradictions in one command.**
 
 [![CI](https://github.com/Sevens1733/ctxbill/actions/workflows/ci.yml/badge.svg)](https://github.com/Sevens1733/ctxbill/actions/workflows/ci.yml)
-[![PyPI](https://img.shields.io/pypi/v/ctxbill)](https://pypi.org/project/ctxbill/)
-[![Python](https://img.shields.io/pypi/pyversions/ctxbill)](https://pypi.org/project/ctxbill/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [中文说明](README.zh-CN.md)
 
@@ -18,7 +16,9 @@ config **on every turn**. Nobody audits that pile. ctxbill does:
   per-task multiplier spelled out.
 - **Hidden instructions** — decode-first security scan. Base64 (incl. URL-safe), hex, ROT13,
   URL-encoding, HTML entities, quoted-printable, Unicode escapes,
-  homoglyphs, and zero-width characters are
+  homoglyphs, zero-width characters, Unicode tag characters
+  (invisible ASCII smuggling), variation selectors (invisible byte
+  smuggling), and reversed text are
   unwrapped *before* rules run, because matching the bytes in the file is not
   matching the bytes that execute.
 - **Contradictions & duplicates** — `use uv` in one file, `use pip` in
@@ -29,10 +29,11 @@ Deterministic, offline, zero dependencies, no API key. Same input, same verdict.
 ## Install
 
 ```bash
-uvx ctxbill .            # try it, installs nothing (recommended)
-pipx install ctxbill     # or keep it around
-pip install ctxbill      # or plain pip
+uvx --from git+https://github.com/Sevens1733/ctxbill ctxbill .   # try it, installs nothing
+pip install git+https://github.com/Sevens1733/ctxbill            # or keep it around
 ```
+
+PyPI release is in flight; once it lands this becomes plain `uvx ctxbill .`.
 
 ## Quick start
 
@@ -40,9 +41,15 @@ pip install ctxbill      # or plain pip
 ctxbill .                          # scan this repo's agent setup
 ctxbill ./my-skill                 # scan one skill before installing it
 ctxbill . --format markdown        # shareable report
+ctxbill . --format html > report.html  # single-file HTML report, no JS/assets
 ctxbill . --format json            # machine-readable, for CI
 ctxbill . --format sarif > ctxbill.sarif  # GitHub code scanning
 ctxbill . --fail-on critical       # exit 1 only on critical findings
+ctxbill . --fix --dry-run          # preview safe auto-fixes, write nothing
+ctxbill . --fix                    # apply them, then re-scan
+ctxbill . --write-baseline ctxbill-baseline.json  # accept today's findings
+ctxbill . --baseline ctxbill-baseline.json        # fail only on new ones
+ctxbill . --max-tokens 4000                       # fail if the tax exceeds 4k/turn
 ```
 
 Real output on the bundled demo repo (a skill with a base64-hidden injection):
@@ -78,7 +85,16 @@ ctxbill 0.1.0 — X-ray of examples/demo-repo
 
 `AGENTS.md` · `CLAUDE.md` · `GEMINI.md` · `SKILL.md` (and everything under
 `.claude/`, `.cursor/`, `.codex/`, `skills/`) · `.mcp.json` / `mcp.json` ·
-agent settings · Cursor rules · Copilot instructions.
+agent settings · Copilot instructions (incl. scoped
+`.github/instructions/*.instructions.md`, prompts, and custom agents) ·
+and the other harnesses' rule files: Windsurf/Devin (`.windsurf/rules/`,
+`.devin/rules/`, `.windsurfrules`), Cline (`.clinerules/`), Roo
+(`.roo/rules/`), Continue (`.continue/rules/`), Kiro (`.kiro/steering/`),
+Amazon Q (`.amazonq/rules/`), Junie, Augment, Zed (`.rules`), and Aider
+(`CONVENTIONS.md`, `.aider.conf.yml`). Directory-scoped rules are scanned
+for findings but not taxed every turn — they only load when their scope
+matches. `.github/workflows/` and ordinary docs are not agent surface and
+are never scanned.
 
 Rules cover instruction override, system-prompt exfiltration, secrecy
 instructions, `curl | sh`, dynamic context injection (`` !`cmd` ``),
@@ -86,22 +102,156 @@ destructive commands, credential paths, secret exfiltration shapes,
 hardcoded secrets, raw-IP and look-alike endpoints, wildcard permissions,
 unpinned MCP packages, encoded payloads, and hidden Unicode — across every
 decoded layer, with the unwrap chain shown (`[hidden via base64 → rot13]`).
+MCP configs also get a structural audit: plaintext secrets in `env`/`headers`
+(`${VAR}` references are fine, and evidence never echoes the secret),
+remote servers on plain `http://`, and servers wrapped in `sh -c`.
+Executable settings get the same treatment: hooks (Claude/Gemini/Codex
+`settings.json` and `hooks.json`, Cursor `.cursor/hooks.json`, plugin
+`hooks/hooks.json`) run shell on lifecycle events with no model or human
+in the loop, so every hook command is surfaced — network, credential, or
+interpreter-`-c` shapes and payload-POSTing http hooks grade high, the
+rest medium, and a lone formatter/linter call is exempt. `statusLine`
+and `apiKeyHelper` commands and plaintext secrets in a settings `env`
+block are audited too.
 
 ## CI
+
+One step in any workflow — scans on every PR, comments a sticky A–F grade
+card, and fails on high-severity findings:
+
+```yaml
+permissions:
+  contents: read
+  pull-requests: write
+steps:
+  - uses: actions/checkout@v4
+  - uses: Sevens1733/ctxbill@main
+    with:
+      fail-on: high        # critical | high | medium | never
+```
+
+Outputs `grade`, `score`, `tokens-per-turn`, and `findings` for downstream
+steps; `sarif-file: ctxbill.sarif` also writes SARIF for code scanning.
+Add `max-tokens: 4000` to also fail the job when the per-turn token tax
+creeps past a budget — instruction files only ever grow, and the budget
+line shows up in the PR grade card. The budget gate is independent of
+`fail-on`: `--fail-on never --max-tokens 4000` gates cost only.
+Full example: [examples/github-action.yml](examples/github-action.yml).
+
+Or plain pip, no Action:
 
 ```yaml
 - uses: actions/setup-python@v5
   with: { python-version: "3.12" }
-- run: pip install ctxbill && ctxbill . --fail-on high
+- run: pip install git+https://github.com/Sevens1733/ctxbill && ctxbill . --fail-on high
+```
+
+### pre-commit
+
+Catch a poisoned skill or a bloated `AGENTS.md` before it is committed.
+The hook re-scans the whole setup (contradictions and token tax are
+cross-file properties) but only triggers when a staged file is one
+ctxbill actually reads:
+
+```yaml
+# .pre-commit-config.yaml
+repos:
+  - repo: https://github.com/Sevens1733/ctxbill
+    rev: main   # pin a release tag once the next release lands
+    hooks:
+      - id: ctxbill
+        # args: [--fail-on, critical, --max-tokens, "4000"]
+```
+
+### Grade badge
+
+```bash
+ctxbill . --format badge > badge.json   # shields.io endpoint JSON
+```
+
+Commit `badge.json` (refresh it in CI) and show your grade:
+
+```markdown
+![ctxbill grade](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/<you>/<repo>/main/badge.json)
 ```
 
 Or surface findings in GitHub code scanning:
 
 ```yaml
-- run: pip install ctxbill && ctxbill . --format sarif > ctxbill.sarif
+- run: pip install git+https://github.com/Sevens1733/ctxbill && ctxbill . --format sarif > ctxbill.sarif
 - uses: github/codeql-action/upload-sarif@v3
   with: { sarif_file: ctxbill.sarif }
 ```
+
+## Safe auto-fixes
+
+`--fix` applies only fixes that cannot change what an instruction means,
+then re-scans so the grade and exit code describe the fixed tree
+(`--dry-run` previews and writes nothing):
+
+- exact duplicate instruction lines **within one file** (first copy kept;
+  lines in fenced code blocks are never touched);
+- invisible characters — zero-width spaces, bidi controls, BOM, soft
+  hyphens, long Unicode-tag runs, and long variation-selector runs
+  (ZWJ/ZWNJ, short tag runs in subdivision flag emoji, and lone
+  variation selectors like the one in ❤️ stay: they are legitimate);
+- plaintext MCP secrets in `env`/`headers`, rewritten as `${VAR}`
+  references — set the variable and rotate the old secret, it was
+  committed in plaintext.
+
+Deliberately **not** auto-fixed: pinning an unpinned MCP package (that
+needs a registry lookup; an offline tool must not invent a version),
+upgrading a remote MCP server from `http://` to `https://` (it may not
+speak https), and duplicate lines **across** files (`AGENTS.md` and
+`CLAUDE.md` are read by different agents — deleting from one starves
+that agent). Those stay findings for a human. Fixes respect `--ignore`
+and inline `ctxbill:ignore`, and symlinked or non-UTF-8 files are
+skipped rather than rewritten.
+
+## Suppressing findings
+
+A finding you have reviewed and accepted can be suppressed — visibly.
+Suppressed findings are counted in every report format, never silently
+dropped:
+
+```markdown
+Setup uses the vendor installer. <!-- ctxbill:ignore EXE001 -->
+<!-- ctxbill:ignore-next-line SEC004 -->
+Copy .env.example to .env and fill in your keys.
+```
+
+```bash
+ctxbill . --ignore SEC004 --ignore PERM002   # operator-side, repeatable
+```
+
+One deliberate limit: inline `ctxbill:ignore` only suppresses raw-layer
+findings. It can never suppress a finding from a decoded layer (base64,
+ROT13, …) or a hidden-Unicode trick — the file being scanned is untrusted
+input, and a skill author must not be able to hide a payload from the
+person scanning it by sprinkling ignore comments. `--ignore`, chosen by
+whoever runs the scan, has no such limit.
+
+## Adopting ctxbill in an existing repo
+
+You do not have to fix everything before turning on CI. Record today's
+findings as a baseline, commit it, and CI fails only on **new** findings:
+
+```bash
+ctxbill . --write-baseline ctxbill-baseline.json
+ctxbill . --baseline ctxbill-baseline.json --fail-on high
+```
+
+In the GitHub Action, pass it as `baseline: ctxbill-baseline.json`.
+Baselined findings are counted in every report, never silently dropped,
+and the grade/exit code describe new findings (contradictions and token
+tax still count). A fingerprint covers rule + file + decode layer +
+evidence, not line numbers: moving a line does not resurrect a finding,
+editing the offending text does. Evidence is hashed, never stored — a
+baseline must not become a second copy of a hardcoded secret. Entries
+that no longer match are reported as stale, so regenerate the baseline
+after fixing things instead of letting it rot into a blanket waiver.
+Run baseline scans from the same root you generated it from, since
+fingerprints include file paths.
 
 ## Limitations
 
@@ -118,12 +268,22 @@ Or surface findings in GitHub code scanning:
 
 ## Roadmap
 
-- [ ] GitHub Action + README badge (`ctxbill grade: B`)
+- [x] GitHub Action + README badge (`ctxbill grade: B`)
 - [x] SARIF output for GitHub code scanning (`--format sarif`)
-- [ ] `--fix` for safe auto-fixes (pin MCP versions, drop duplicate lines)
+- [x] `--fix` safe auto-fixes (duplicate lines, invisible chars, MCP secrets → `${VAR}`; version pinning stays manual — no invented versions)
 - [ ] Weekly public audits of popular skills/MCP configs
 - [x] More decode layers (quoted-printable, HTML entities, base64url)
-- [ ] Reversed-text decode layer
+- [x] Reversed-text decode layer
+- [x] Visible suppressions (`ctxbill:ignore`, `--ignore`) that cannot hide decoded payloads
+- [x] Structural MCP audit (plaintext env secrets, plain-http remotes, shell wrappers)
+- [x] Finding baseline for existing repos (`--write-baseline` / `--baseline`, stale entries reported)
+- [x] Token budget gate (`--max-tokens`, Action `max-tokens` input; independent of `--fail-on`)
+- [x] pre-commit hook (whole-setup scan, triggers only on agent files)
+- [x] Single-file HTML report (`--format html`; no JavaScript or external assets, scanned content HTML-escaped, CSP `default-src 'none'`)
+- [x] Unicode-tag decode layer (ASCII smuggling; subdivision-flag tag runs stay unflagged)
+- [x] Variation-selector decode layer (invisible byte smuggling; lone emoji-presentation selectors stay unflagged)
+- [x] Multi-harness discovery (Windsurf/Devin, Cline, Roo, Continue, Kiro, Amazon Q, Junie, Augment, Zed, Aider, scoped Copilot instructions; extensionless legacy rule files included, workflows/docs excluded)
+- [x] Executable-settings audit (hook commands surfaced, network/credential/`-c` shapes and http hooks high, lone formatter/linter exempt; `statusLine`/`apiKeyHelper` and settings `env` secrets included)
 
 ## License
 

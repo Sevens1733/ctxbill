@@ -1,0 +1,15 @@
+# pre-commit hook: https://pre-commit.com
+# The hook re-scans the whole agent setup (contradictions and token tax are
+# cross-file properties, so per-file scanning would miss them), but only
+# triggers when a staged file is one ctxbill actually reads.
+- id: ctxbill
+  name: ctxbill (agent setup X-ray)
+  description: >-
+    Token tax, hidden instructions, and contradictions in AGENTS.md /
+    CLAUDE.md / skills / MCP configs. Fails on high-severity findings by
+    default; override with args, e.g. args: [--fail-on, critical].
+  entry: ctxbill
+  language: python
+  pass_filenames: false
+  files: >-
+    (^|/)(AGENTS|CLAUDE|CLAUDE\.local|GEMINI|SKILL|copilot-instructions|CONVENTIONS)\.md$|(^|/)\.(cursorrules|windsurfrules|clinerules|roorules|continuerules|rules|roomodes)$|(^|/)\.aider\.conf\.yml$|(^|/)(\.mcp|mcp|settings|settings\.local|hooks)\.json$|(^|/)\.(claude|cursor|codex|gemini|agents|windsurf|devin|continue|kiro|amazonq|cline|clinerules|roo|junie|augment)/|(^|/)\.github/(instructions/.*\.instructions\.md|prompts/.*\.prompt\.md|agents/.*\.md|skills/)|(^|/)skills/.*\.(md|mdc|json|toml|yaml|yml|py|sh|js|ts|txt)$

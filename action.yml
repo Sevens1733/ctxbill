@@ -1,0 +1,115 @@
+name: ctxbill
+description: >-
+  The bill for your agent setup — token tax, hidden instructions, and
+  contradictions in CI, with an A–F grade card commented on the PR.
+author: Sevens1733
+branding:
+  icon: file-text
+  color: orange
+
+inputs:
+  path:
+    description: Repo or directory to scan
+    default: "."
+  fail-on:
+    description: "Fail the job on findings at/above this severity (critical|high|medium|never)"
+    default: high
+  comment:
+    description: Comment the grade card on the pull request (sticky, updated in place)
+    default: "true"
+  sarif-file:
+    description: Also write SARIF to this path (empty = skip); upload it with github/codeql-action/upload-sarif
+    default: ""
+  baseline:
+    description: Baseline file of known findings; only new findings fail the job (empty = report everything)
+    default: ""
+  max-tokens:
+    description: Token budget per turn; fail the job when the token tax exceeds it (empty = no budget)
+    default: ""
+  python-version:
+    description: Python version for the scan
+    default: "3.12"
+
+outputs:
+  grade:
+    description: "A–F grade of the agent setup"
+    value: ${{ steps.report.outputs.grade }}
+  score:
+    description: "0–100 score"
+    value: ${{ steps.report.outputs.score }}
+  tokens-per-turn:
+    description: Estimated token tax paid every turn
+    value: ${{ steps.report.outputs.tokens-per-turn }}
+  findings:
+    description: Number of findings
+    value: ${{ steps.report.outputs.findings }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+    - name: Scan agent setup
+      id: scan
+      shell: bash
+      env:
+        CTXBILL_PATH: ${{ inputs.path }}
+        CTXBILL_FAIL_ON: ${{ inputs.fail-on }}
+        CTXBILL_SARIF: ${{ inputs.sarif-file }}
+        CTXBILL_BASELINE: ${{ inputs.baseline }}
+        CTXBILL_MAX_TOKENS: ${{ inputs.max-tokens }}
+      run: |
+        set +e
+        baseline_args=()
+        if [ -n "$CTXBILL_BASELINE" ]; then
+          baseline_args=(--baseline "$CTXBILL_BASELINE")
+        fi
+        budget_args=()
+        if [ -n "$CTXBILL_MAX_TOKENS" ]; then
+          budget_args=(--max-tokens "$CTXBILL_MAX_TOKENS")
+        fi
+        PYTHONPATH="${{ github.action_path }}/src" \
+          python -m ctxbill.cli "$CTXBILL_PATH" --format json \
+          "${baseline_args[@]}" "${budget_args[@]}" \
+          --fail-on "$CTXBILL_FAIL_ON" > "$RUNNER_TEMP/ctxbill.json"
+        echo "exit-code=$?" >> "$GITHUB_OUTPUT"
+        if [ -n "$CTXBILL_SARIF" ]; then
+          PYTHONPATH="${{ github.action_path }}/src" \
+            python -m ctxbill.cli "$CTXBILL_PATH" --format sarif \
+            "${baseline_args[@]}" "${budget_args[@]}" \
+            --fail-on never > "$CTXBILL_SARIF"
+        fi
+    - name: Grade card (outputs + job summary)
+      id: report
+      shell: bash
+      run: |
+        python "${{ github.action_path }}/scripts/action_report.py" \
+          "$RUNNER_TEMP/ctxbill.json" "$RUNNER_TEMP/ctxbill-comment.md"
+    - name: Comment grade card on PR
+      if: inputs.comment == 'true' && github.event_name == 'pull_request'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+      run: |
+        existing=$(gh api "repos/${{ github.repository }}/issues/$PR_NUMBER/comments" \
+          --jq '[.[] | select(.body | contains("<!-- ctxbill-report -->"))][0].id // empty')
+        if [ -n "$existing" ]; then
+          gh api -X PATCH "repos/${{ github.repository }}/issues/comments/$existing" \
+            -F body=@"$RUNNER_TEMP/ctxbill-comment.md" > /dev/null
+        else
+          gh api -X POST "repos/${{ github.repository }}/issues/$PR_NUMBER/comments" \
+            -F body=@"$RUNNER_TEMP/ctxbill-comment.md" > /dev/null
+        fi
+    - name: Enforce fail-on threshold
+      shell: bash
+      env:
+        EXIT_CODE: ${{ steps.scan.outputs.exit-code }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        MAX_TOKENS: ${{ inputs.max-tokens }}
+      run: |
+        if [ "$EXIT_CODE" != "0" ]; then
+          echo "::error::ctxbill gate failed (fail-on='$FAIL_ON', max-tokens='${MAX_TOKENS:-none}') — see the grade card above."
+          exit 1
+        fi

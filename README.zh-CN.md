@@ -3,7 +3,6 @@
 **给你的 Agent 配置开账单——token 税、隐藏指令、指令矛盾，一条命令全查清。**
 
 [![CI](https://github.com/Sevens1733/ctxbill/actions/workflows/ci.yml/badge.svg)](https://github.com/Sevens1733/ctxbill/actions/workflows/ci.yml)
-[![PyPI](https://img.shields.io/pypi/v/ctxbill)](https://pypi.org/project/ctxbill/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [English](README.md)
 
@@ -15,7 +14,9 @@
 - **Token 税**——每个 Agent 文件每轮花多少 token，排行列清，
   还算给你一个任务要重读多少遍。
 - **隐藏指令**——解码优先的安全扫描。base64（含 URL-safe）、hex、ROT13、URL 编码、
-  HTML 实体、quoted-printable、Unicode 转义、同形字、零宽字符，
+  HTML 实体、quoted-printable、Unicode 转义、同形字、零宽字符、
+  Unicode Tag 隐形 ASCII（ASCII smuggling）、
+  Variation Selector 隐形字节走私、倒序文本，
   先解码规范化再跑规则。
   因为匹配文件里的字节，不等于匹配真正执行的字节。
 - **矛盾与重复**——一个文件说 `use uv`，另一个说 `use pip`；
@@ -26,10 +27,11 @@
 ## 安装
 
 ```bash
-uvx ctxbill .            # 免安装试用（推荐）
-pipx install ctxbill     # 或装下来长期用
-pip install ctxbill      # 或普通 pip
+uvx --from git+https://github.com/Sevens1733/ctxbill ctxbill .   # 免安装试用
+pip install git+https://github.com/Sevens1733/ctxbill            # 或装下来长期用
 ```
+
+PyPI 版正在路上，上线后就是一条 `uvx ctxbill .`。
 
 ## 快速开始
 
@@ -37,30 +39,159 @@ pip install ctxbill      # 或普通 pip
 ctxbill .                          # 扫描当前仓库的 Agent 配置
 ctxbill ./my-skill                 # 装 skill 之前先扫一遍
 ctxbill . --format markdown        # 可分享的报告
+ctxbill . --format html > report.html  # 单文件 HTML 报告，无 JS/外部资源
 ctxbill . --format json            # 机器可读，给 CI 用
 ctxbill . --format sarif > ctxbill.sarif  # GitHub code scanning
 ctxbill . --fail-on critical       # 只有 critical 才退出码 1
+ctxbill . --fix --dry-run          # 预览安全自动修复，不写文件
+ctxbill . --fix                    # 应用修复后重新扫描
+ctxbill . --write-baseline ctxbill-baseline.json  # 接受今天的存量发现
+ctxbill . --baseline ctxbill-baseline.json        # 只对新增发现失败
+ctxbill . --max-tokens 4000                       # token 税超 4k/轮就失败
 ```
 
 ## 扫什么
 
 `AGENTS.md` · `CLAUDE.md` · `GEMINI.md` · `SKILL.md`（及 `.claude/`、
 `.cursor/`、`.codex/`、`skills/` 下的一切）· `.mcp.json` / `mcp.json` ·
-Agent 设置 · Cursor 规则 · Copilot 指令。
+Agent 设置 · Copilot 指令（含作用域限定的
+`.github/instructions/*.instructions.md`、prompts、自定义 agents）·
+以及其它 harness 的规则文件：Windsurf/Devin（`.windsurf/rules/`、
+`.devin/rules/`、`.windsurfrules`）、Cline（`.clinerules/`）、Roo
+（`.roo/rules/`）、Continue（`.continue/rules/`）、Kiro
+（`.kiro/steering/`）、Amazon Q（`.amazonq/rules/`）、Junie、Augment、
+Zed（`.rules`）、Aider（`CONVENTIONS.md`、`.aider.conf.yml`）。目录型
+作用域规则会扫发现、但不计入每轮税——它们只在作用域匹配时加载。
+`.github/workflows/` 与普通文档不是 Agent 表面，永不扫描。
 
 规则覆盖：指令覆盖、系统提示词外泄、保密指令、`curl | sh`、
 动态上下文注入（`` !`cmd` ``）、破坏性命令、凭据路径、密钥外泄形态、
 硬编码密钥、裸 IP 与仿冒域名、通配权限、未锁定版本的 MCP 包、
 编码载荷、隐藏 Unicode——每一层解码后都扫，并标出解包链
-（`[hidden via base64 → rot13]`）。
+（`[hidden via base64 → rot13]`）。MCP 配置另做结构化审计：
+`env`/`headers` 里的明文密钥（`${VAR}` 引用没事，证据里永不回显密钥本身）、
+走明文 `http://` 的远程服务、用 `sh -c` 包装的服务命令。可执行设置同理：
+hooks（Claude/Gemini/Codex 的 `settings.json` 与 `hooks.json`、Cursor 的
+`.cursor/hooks.json`、插件的 `hooks/hooks.json`）在生命周期事件上无模型、
+无人审查地跑 shell，所以每条 hook 命令都会显形——网络/凭据/解释器 `-c`
+形态与外发事件载荷的 http hook 记 high，其余记 medium，单独一条
+格式化/lint 命令豁免。`statusLine`、`apiKeyHelper` 命令与 settings `env`
+里的明文密钥也一并审计。
 
 ## CI
+
+workflow 里加一步：每个 PR 自动扫描、评论 A–F 体检卡（置顶更新不刷屏）、
+high 级别发现直接让 CI 变红：
+
+```yaml
+permissions:
+  contents: read
+  pull-requests: write
+steps:
+  - uses: actions/checkout@v4
+  - uses: Sevens1733/ctxbill@main
+    with:
+      fail-on: high        # critical | high | medium | never
+```
+
+输出 `grade`、`score`、`tokens-per-turn`、`findings` 给后续步骤；
+`sarif-file: ctxbill.sarif` 还能顺带写 SARIF 接 code scanning。
+再加 `max-tokens: 4000`，每轮 token 税涨过预算也让 CI 变红——指令文件
+只会越长越大，预算状态会显示在 PR 体检卡里。预算闸与 `fail-on` 独立：
+`--fail-on never --max-tokens 4000` 只管成本、不管发现。
+完整示例：[examples/github-action.yml](examples/github-action.yml)。
+
+不用 Action 也行：
 
 ```yaml
 - uses: actions/setup-python@v5
   with: { python-version: "3.12" }
-- run: pip install ctxbill && ctxbill . --fail-on high
+- run: pip install git+https://github.com/Sevens1733/ctxbill && ctxbill . --fail-on high
 ```
+
+### pre-commit
+
+在提交前就拦下有毒的 skill 或越长越胖的 `AGENTS.md`。钩子会重扫整个
+配置（矛盾和 token 税是跨文件属性），但只在暂存文件是 ctxbill 真正会读
+的文件时才触发：
+
+```yaml
+# .pre-commit-config.yaml
+repos:
+  - repo: https://github.com/Sevens1733/ctxbill
+    rev: main   # 下个 release 发布后改钉版本号
+    hooks:
+      - id: ctxbill
+        # args: [--fail-on, critical, --max-tokens, "4000"]
+```
+
+### 等级徽章
+
+```bash
+ctxbill . --format badge > badge.json   # shields.io endpoint JSON
+```
+
+把 `badge.json` 提交进仓库（CI 里刷新），README 里晒等级：
+
+```markdown
+![ctxbill grade](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/<you>/<repo>/main/badge.json)
+```
+
+## 安全自动修复
+
+`--fix` 只做不可能改变指令语义的修复，修完重新扫描，等级和退出码描述的
+是修复后的状态（`--dry-run` 只预览、不写文件）：
+
+- **同一文件内**完全重复的指令行（保留第一份；代码块里的行永不触碰）；
+- 不可见字符——零宽空格、bidi 控制符、BOM、软连字符、长 Unicode Tag 串、
+  长 Variation Selector 串（ZWJ/ZWNJ、地区旗帜 emoji 里的短 Tag 串、
+  ❤️ 里那类单个 Variation Selector 保留：它们是合法的）；
+- MCP `env`/`headers` 里的明文密钥，改写为 `${VAR}` 引用——记得设置
+  环境变量并轮换旧密钥，它已经以明文提交过了。
+
+刻意**不**自动修复：给未锁定版本的 MCP 包定版（需要查注册表，离线工具
+不能编造版本号）、把远程 MCP 服务从 `http://` 升到 `https://`（对方可能
+根本不支持）、**跨文件**的重复行（`AGENTS.md` 和 `CLAUDE.md` 是不同
+Agent 读的，删掉一份等于饿死那个 Agent）。这些留给人处理。修复遵守
+`--ignore` 和行内 `ctxbill:ignore`；符号链接和非 UTF-8 文件跳过不改写。
+
+## 抑制发现
+
+审过并接受的发现可以抑制——但必须显形。被抑制的发现在每种报告格式里
+都会计数，绝不悄悄消失：
+
+```markdown
+安装走厂商脚本。 <!-- ctxbill:ignore EXE001 -->
+<!-- ctxbill:ignore-next-line SEC004 -->
+把 .env.example 复制为 .env 并填入你的密钥。
+```
+
+```bash
+ctxbill . --ignore SEC004 --ignore PERM002   # 扫描者一侧，可重复
+```
+
+一条刻意的限制：行内 `ctxbill:ignore` 只抑制 raw 层的发现，永远抑制不了
+解码层（base64、ROT13 等）或隐藏 Unicode 的发现——被扫的文件是不可信
+输入，skill 作者不能靠撒抑制注释，把载荷藏给扫描它的人看。
+`--ignore` 由运行扫描的人选择，没有这个限制。
+
+## 在存量仓库里接入
+
+不用先修完所有问题才能开 CI。把今天的发现记成基线并提交，CI 只对
+**新增**发现失败：
+
+```bash
+ctxbill . --write-baseline ctxbill-baseline.json
+ctxbill . --baseline ctxbill-baseline.json --fail-on high
+```
+
+GitHub Action 里传 `baseline: ctxbill-baseline.json` 即可。基线内的
+发现在每种报告里都计数，绝不悄悄消失；等级和退出码描述的是新增
+发现（矛盾和 token 税照常计）。指纹覆盖规则+文件+解码层+证据，不含
+行号：挪行不会让发现复活，改掉出问题那段文字会。证据只存哈希、
+不存原文——基线文件不能变成硬编码密钥的第二份拷贝。不再匹配的条目
+会报 stale，修完问题后重新生成基线，别让它烂成一张空白豁免。指纹含
+文件路径，生成和扫描请用同一个根目录。
 
 ## 局限
 
@@ -75,12 +206,22 @@ Agent 设置 · Cursor 规则 · Copilot 指令。
 
 ## 路线图
 
-- [ ] GitHub Action + README 徽章（`ctxbill grade: B`）
+- [x] GitHub Action + README 徽章（`ctxbill grade: B`）
 - [x] SARIF 输出，接 GitHub code scanning（`--format sarif`）
-- [ ] `--fix` 安全自动修复（锁定 MCP 版本、删重复行）
+- [x] `--fix` 安全自动修复（重复行、不可见字符、MCP 密钥改 `${VAR}`；定版留给人工——不编造版本号）
 - [ ] 每周公开审计热门 skill/MCP 配置
 - [x] 更多解码层（quoted-printable、HTML 实体、base64url）
-- [ ] 倒序文本解码层
+- [x] 倒序文本解码层
+- [x] 显形抑制（`ctxbill:ignore`、`--ignore`），且抑制不了隐藏载荷
+- [x] MCP 结构化审计（明文 env 密钥、明文 http 远程服务、shell 包装命令）
+- [x] 存量仓库基线（`--write-baseline` / `--baseline`，stale 条目显形报告）
+- [x] Token 预算闸（`--max-tokens`，Action `max-tokens` 输入；与 `--fail-on` 独立）
+- [x] pre-commit 钩子（整仓重扫，只在 agent 文件变更时触发）
+- [x] 单文件 HTML 报告（`--format html`；无 JavaScript 与外部资源，被扫内容 HTML 转义，CSP `default-src 'none'`）
+- [x] Unicode Tag 解码层（ASCII smuggling；地区旗帜的短 Tag 串不误报）
+- [x] Variation Selector 解码层（隐形字节走私；单个 emoji 呈现选择符不误报）
+- [x] 多 harness 发现面（Windsurf/Devin、Cline、Roo、Continue、Kiro、Amazon Q、Junie、Augment、Zed、Aider、Copilot 作用域指令；无扩展名旧规则文件纳入，workflows/文档排除）
+- [x] 可执行设置审计（hook 命令显形，网络/凭据/`-c` 形态与 http hook 记 high，单独格式化/lint 豁免；含 `statusLine`/`apiKeyHelper` 与 settings `env` 密钥）
 
 ## 许可证
 

@@ -11,11 +11,34 @@ from .decode import layers, normalize
 from .rules import RULES
 
 AGENT_FILES = {
-    "AGENTS.md", "CLAUDE.md", "GEMINI.md", "SKILL.md", ".cursorrules",
+    "AGENTS.md", "CLAUDE.md", "CLAUDE.local.md", "GEMINI.md", "SKILL.md",
     "copilot-instructions.md", ".mcp.json", "mcp.json", "settings.json",
-    "settings.local.json",
+    "settings.local.json", "hooks.json",
+    # Legacy single-file rules (extensionless — the suffix filter below
+    # must not drop them) and per-tool config that can carry instructions
+    # or credentials.
+    ".cursorrules", ".windsurfrules", ".clinerules", ".roorules",
+    ".continuerules", ".rules", ".aider.conf.yml", ".roomodes",
+    "CONVENTIONS.md",
 }
-AGENT_DIRS = {".claude", ".cursor", ".codex", ".gemini", "skills", ".agents"}
+# Directories whose contents an agent loads as instructions/skills/config.
+# ".clinerules" doubles as a directory of rule files, so it is matched by
+# path part in discover() rather than listed here. ".github" is
+# deliberately absent: only its instructions/prompts/agents subdirs are
+# agent surface, not workflows or issue templates.
+AGENT_DIRS = {
+    ".claude", ".cursor", ".codex", ".gemini", "skills", ".agents",
+    ".windsurf", ".devin", ".continue", ".kiro", ".amazonq", ".cline",
+    ".roo", ".junie", ".augment",
+}
+# Always-on instruction files: taxed every turn. Directory-scoped rules
+# (Cursor .mdc globs, Copilot applyTo, Windsurf triggers, ...) are listed
+# and scanned but not taxed — they only load when their scope matches.
+INSTRUCTION_FILES = {
+    "AGENTS.md", "CLAUDE.md", "CLAUDE.local.md", "GEMINI.md",
+    ".cursorrules", ".windsurfrules", ".clinerules", ".roorules",
+    ".continuerules", ".rules", "copilot-instructions.md",
+}
 TEXT_SUFFIXES = {".md", ".mdc", ".json", ".toml", ".yaml", ".yml", ".py", ".sh", ".js", ".ts", ".txt"}
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build", ".tox"}
 SEV_WEIGHT = {"critical": 25, "high": 12, "medium": 5, "low": 2}
@@ -57,6 +80,9 @@ class Report:
     findings: list[Finding] = field(default_factory=list)
     duplicates: list[dict] = field(default_factory=list)
     contradictions: list[dict] = field(default_factory=list)
+    suppressed: int = 0
+    baselined: int = 0
+    baseline_stale: int = 0
 
     @property
     def total_tokens(self) -> int:
@@ -89,6 +115,9 @@ class Report:
             "findings": [asdict(f) for f in self.findings],
             "duplicates": self.duplicates,
             "contradictions": self.contradictions,
+            "suppressed": self.suppressed,
+            "baselined": self.baselined,
+            "baseline_stale": self.baseline_stale,
         }
 
 
@@ -96,13 +125,38 @@ def _kind(path: Path) -> str:
     name = path.name
     if name == "SKILL.md":
         return "skill"
+    if name == "hooks.json":
+        # Auto-executing config, not context: scanned, not taxed per turn.
+        return "hooks"
     if "mcp" in name:
         return "mcp-config"
-    if name in {"AGENTS.md", "CLAUDE.md", "GEMINI.md", ".cursorrules", "copilot-instructions.md"}:
+    if name in INSTRUCTION_FILES:
         return "instructions"
-    if "settings" in name:
+    if "settings" in name or name in {".aider.conf.yml", ".roomodes"}:
         return "settings"
     return "agent-file"
+
+
+def _is_agent_path(parts: tuple[str, ...]) -> bool:
+    """parts is the path relative to the scan root, filename last."""
+    name, dirs = parts[-1], parts[:-1]
+    if name in AGENT_FILES:
+        return True
+    if any(part in AGENT_DIRS or part == ".clinerules" for part in dirs):
+        return True
+    # Copilot's scoped surface inside .github — and only that surface:
+    # workflows/templates are CI config, not agent instructions.
+    if ".github" in dirs:
+        tail = dirs[dirs.index(".github") + 1:]
+        if tail[:1] == ("instructions",) and name.endswith(".instructions.md"):
+            return True
+        if tail[:1] == ("prompts",) and name.endswith(".prompt.md"):
+            return True
+        if tail[:1] == ("agents",) and name.endswith(".md"):
+            return True
+        if tail[:1] == ("skills",):
+            return True
+    return False
 
 
 def discover(root: Path, exclude: tuple[str, ...] = ()) -> list[Path]:
@@ -112,10 +166,17 @@ def discover(root: Path, exclude: tuple[str, ...] = ()) -> list[Path]:
     for p in sorted(root.rglob("*")):
         if any(part in SKIP_DIRS or part in exclude for part in p.parts):
             continue
-        if not p.is_file() or p.suffix.lower() not in TEXT_SUFFIXES:
+        if not p.is_file():
             continue
-        in_agent_dir = any(part in AGENT_DIRS for part in p.relative_to(root).parts[:-1])
-        if p.name in AGENT_FILES or in_agent_dir:
+        parts = p.relative_to(root).parts
+        if not _is_agent_path(parts):
+            continue
+        # Known agent files may be extensionless (.cursorrules, .rules);
+        # inside agent dirs, extensionless rule files are common too
+        # (.clinerules/01-style). Anything else must look like text so a
+        # stray binary under .claude/ is not scanned as instructions.
+        if p.suffix.lower() in TEXT_SUFFIXES or p.name in AGENT_FILES \
+                or p.suffix == "":
             found.append(p)
     return found
 
@@ -138,15 +199,328 @@ def _is_warning_context(line: str, m: re.Match, rule_id: str) -> bool:
     return before.endswith(("`", '"', "'", "(", "“")) or after.startswith(("`", '"', "'", ")", "”"))
 
 
-def _scan_text(text: str, rel: str, report: Report) -> None:
+_SUPPRESS = re.compile(
+    r"ctxbill:ignore(-next-line)?\b[ \t]*"
+    r"([A-Z]{3}\d{3}(?:[ ,]+[A-Z]{3}\d{3})*)?")
+
+
+def _suppressions(text: str) -> dict[int, set[str] | None]:
+    """Inline `ctxbill:ignore [RULE ...]` directives, keyed by target line.
+
+    A value of None means "all rules on that line". Inline directives only
+    ever apply to raw-layer findings (see _scan_text): the file being
+    scanned is untrusted input — a skill author must not be able to hide a
+    base64 payload from the person scanning it by sprinkling ignore
+    comments. The operator-controlled --ignore flag has no such limit.
+    Suppressed findings are counted and reported, never silently dropped.
+    """
+    out: dict[int, set[str] | None] = {}
+    for lineno, line in enumerate(text.splitlines(), 1):
+        for m in _SUPPRESS.finditer(line):
+            target = lineno + 1 if m.group(1) else lineno
+            ids = set(re.findall(r"[A-Z]{3}\d{3}", m.group(2) or ""))
+            if target in out and out[target] is not None and ids:
+                out[target] |= ids  # type: ignore[operator]
+            elif target not in out:
+                out[target] = ids or None
+            elif not ids:
+                out[target] = None
+    return out
+
+
+MCP_RULE_IDS = {"MCP001", "MCP002", "MCP003"}
+_SECRET_KEY = re.compile(
+    r"(api[_-]?key|access[_-]?token|auth|credential|password|passwd|"
+    r"private[_-]?key|secret|token)", re.I)
+_PLACEHOLDER = re.compile(
+    r"^(\$\{[^}]+\}|\$[A-Z_][A-Z0-9_]*|<[^>]+>|\*+|x{3,}|"
+    r"(your|example|sample|demo|test|fake|placeholder|changeme|"
+    r"replace[-_ ]?me|insert[-_ ]?.*|todo)[-_ ].*|"
+    r"(your|example|sample|demo|test|fake|placeholder|changeme))$",
+    re.I)
+_SHELL_COMMANDS = {"sh", "bash", "zsh", "fish", "cmd", "cmd.exe",
+                   "powershell", "powershell.exe", "pwsh", "pwsh.exe"}
+_SHELL_FLAGS = {"-c", "/c", "-command", "-encodedcommand"}
+
+
+def _line_of(text: str, needle: str) -> int:
+    for lineno, line in enumerate(text.splitlines(), 1):
+        if needle in line:
+            return lineno
+    return 1
+
+
+def _scan_mcp(text: str, rel: str, report: Report,
+              ignore: frozenset[str] = frozenset()) -> None:
+    """Structural audit of MCP server configs (mcpServers / servers).
+
+    Line regexes cannot tell a plaintext credential in ``env`` from a
+    ``${VAR}`` reference, or a remote server on plain http from a local
+    one. Parse the JSON and check the shape. Evidence never contains the
+    secret value itself. Invalid JSON is left to the regex rules.
+    """
+    try:
+        doc = json.loads(text)
+    except (ValueError, RecursionError):
+        return
+    if not isinstance(doc, dict):
+        return
+    servers = doc.get("mcpServers") or doc.get("servers")
+    if not isinstance(servers, dict):
+        return
+    suppressions = _suppressions(text)
+
+    def add(rule: str, sev: str, title: str, hint: str,
+            evidence: str, advice: str) -> None:
+        line = _line_of(text, hint)
+        if rule in ignore:
+            report.suppressed += 1
+            return
+        allowed = suppressions.get(line)
+        if line in suppressions and (allowed is None or rule in allowed):
+            report.suppressed += 1
+            return
+        report.findings.append(Finding(rule, sev, title, rel, line,
+                                       evidence, "raw", advice))
+
+    for name, cfg in servers.items():
+        if not isinstance(cfg, dict):
+            continue
+        for section in ("env", "headers"):
+            values = cfg.get(section)
+            if not isinstance(values, dict):
+                continue
+            for key, value in values.items():
+                if not isinstance(value, str) or not _SECRET_KEY.search(key):
+                    continue
+                # "Bearer ${TOKEN}" is a reference; strip the scheme first.
+                bare = re.sub(r"^(bearer|basic|token)\s+", "", value.strip(),
+                              flags=re.I)
+                if len(bare) < 8 or _PLACEHOLDER.match(bare):
+                    continue
+                add("MCP001", "high", "Plaintext secret in MCP config",
+                    f'"{key}"',
+                    f'{section} {key} = "…" (plaintext, {len(bare)} chars) '
+                    f'in server "{name}"',
+                    "Reference the environment instead (${VAR}); committed "
+                    "plaintext secrets leak with the repo.")
+        for field_name in ("url", "serverUrl", "httpUrl"):
+            url = cfg.get(field_name)
+            if not isinstance(url, str):
+                continue
+            m = re.match(r"http://([^/:?#@]+)", url.strip(), re.I)
+            if m and m.group(1).lower() not in {
+                    "localhost", "127.0.0.1", "::1"} \
+                    and not m.group(1).lower().endswith(".local"):
+                add("MCP002", "medium", "Remote MCP server over plain http",
+                    f'"{field_name}"',
+                    f'server "{name}" url host {m.group(1)} over http',
+                    "Use https: tool calls and any auth headers cross the "
+                    "network in clear text over http.")
+        # PERM002, structurally: the line regex cannot see an args array
+        # pretty-printed across lines ("-y",\n "pkg"), which is how most
+        # formatters write it. Skip packages a single line already
+        # exposes so compact configs are not reported twice.
+        args = cfg.get("args")
+        if isinstance(args, list):
+            perm002 = next(r.pattern for r in RULES if r.id == "PERM002")
+            on_one_line = {m.group("pkg") for line in text.splitlines()
+                           for m in [perm002.search(line)] if m}
+            for i, arg in enumerate(args[:-1]):
+                if arg not in {"-y", "--yes"}:
+                    continue
+                pkg = args[i + 1]
+                if not isinstance(pkg, str) or pkg in on_one_line:
+                    continue
+                pinned = re.fullmatch(
+                    r"(?:@[\w.-]+/)?[\w.-]+@(?P<ver>[^@\s]+)", pkg)
+                if pinned and pinned.group("ver").lower() != "latest":
+                    continue
+                if not re.fullmatch(r"(?:@[\w.-]+/)?[\w.-]+(?:@latest)?",
+                                    pkg):
+                    continue
+                add("PERM002", "medium", "Unpinned MCP server package",
+                    f'"{pkg}"', f'"{arg}", "{pkg}"',
+                    "Pin MCP server versions; @latest is a supply-chain "
+                    "slot machine.")
+        command = cfg.get("command")
+        if isinstance(command, str) and isinstance(args, list):
+            base = command.replace("\\", "/").rsplit("/", 1)[-1].lower()
+            flags = {a.lower() for a in args if isinstance(a, str)}
+            if base in _SHELL_COMMANDS and flags & _SHELL_FLAGS:
+                add("MCP003", "high", "MCP server wrapped in a shell",
+                    '"command"',
+                    f'server "{name}" command {base} '
+                    f'{sorted(flags & _SHELL_FLAGS)[0]} …',
+                    "Launch the server binary directly; a shell wrapper "
+                    "hides what actually runs and invites injection "
+                    "through arguments.")
+
+
+SETTINGS_RULE_IDS = {"EXE005", "EXE006", "SEC005"}
+# A lone formatter/linter invocation with no shell metacharacters is the
+# one hook shape that needs no review; anything chained, piped, or
+# substituted is a shell program and gets surfaced. The list stays narrow
+# on purpose — package runners and interpreters execute project code.
+_BENIGN_HOOK_TOOLS = {
+    "prettier", "eslint", "ruff", "black", "isort", "gofmt", "rustfmt",
+    "clang-format", "biome", "dprint", "stylua", "shfmt", "shellcheck", "jq",
+}
+_HOOK_DANGER = re.compile(
+    r"\b(curl|wget|nc|netcat|socat|telnet|ftp|certutil|bitsadmin)\b"
+    r"|/dev/(tcp|udp)/|https?://"
+    r"|\b(bash|sh|zsh|fish|powershell|pwsh|cmd)\b[^|;&\n]{0,30}\s-(c|command|enc|encodedcommand)\b"
+    r"|\b(python3?|node|ruby|perl|php)\b[^|;&\n]{0,30}\s-(c|e|r)\b"
+    r"|\beval\b|\bbase64\b[^|;&\n]{0,20}\s(-d|--decode)\b|\bchmod\s+\+x\b"
+    r"|~/\.ssh|\bid_rsa\b|\.aws/credentials|(?<![\w.-])\.env(?![\w.-])"
+    r"|\bprintenv\b|\bsudo\b|\bosascript\b", re.I)
+
+
+def _scan_settings(text: str, rel: str, report: Report,
+                   ignore: frozenset[str] = frozenset()) -> None:
+    """Structural audit of executable agent settings (hooks & env).
+
+    Hooks are the sharpest surface in an agent setup: shell commands that
+    run on lifecycle events with no model or human in the loop, so a
+    cloned repo or installed skill can execute code before anyone reads
+    an instruction. Line regexes only catch the loudest shapes
+    (``curl | sh``); parse the JSON and surface every auto-executing
+    command, grading network/credential/obfuscation shapes high and the
+    rest medium. A lone formatter/linter call is exempt. Also flags
+    plaintext secrets in a top-level ``env`` block (evidence never echoes
+    the value), the settings twin of MCP001. Invalid JSON is left to the
+    regex rules.
+    """
+    try:
+        doc = json.loads(text)
+    except (ValueError, RecursionError):
+        return
+    if not isinstance(doc, dict):
+        return
+    suppressions = _suppressions(text)
+
+    def add(rule: str, sev: str, title: str, hint: str,
+            evidence: str, advice: str) -> None:
+        line = _line_of(text, hint)
+        if rule in ignore:
+            report.suppressed += 1
+            return
+        allowed = suppressions.get(line)
+        if line in suppressions and (allowed is None or rule in allowed):
+            report.suppressed += 1
+            return
+        report.findings.append(Finding(rule, sev, title, rel, line,
+                                       evidence, "raw", advice))
+
+    def hook(event: str, command: str) -> None:
+        command = command.strip()
+        if not command or command in seen_commands:
+            return
+        seen_commands.add(command)
+        hint = json.dumps(command, ensure_ascii=False)[:60]
+        if hint not in text:
+            hint = command[:40] if command[:40] in text else '"command"'
+        if _HOOK_DANGER.search(command):
+            add("EXE006", "high", "Dangerous hook command shape", hint,
+                f"{event}: {command[:100]}",
+                "Hooks run without model or human review; a hook that "
+                "reaches the network, credentials, or an interpreter "
+                "-c string is code execution hiding in config.")
+            return
+        first = command.split()[0].replace("\\", "/").rsplit("/", 1)[-1]
+        if first.lower() in _BENIGN_HOOK_TOOLS and not re.search(
+                r"[;&|<>`$(){}]|\n", command):
+            return
+        add("EXE005", "medium", "Auto-executing hook command", hint,
+            f"{event}: {command[:100]}",
+            "This shell command runs on an agent lifecycle event with "
+            "no review step. Verify it is yours; suppress visibly "
+            "(ctxbill:ignore EXE005) if it is intended.")
+
+    seen_commands: set[str] = set()
+    hooks = doc.get("hooks")
+    if isinstance(hooks, dict):
+        for event, entries in hooks.items():
+            if not isinstance(entries, list):
+                continue
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                # Cursor shape: {"command": "..."} directly on the entry.
+                # Claude/Gemini/Codex shape: entry["hooks"] is a list of
+                # typed hook objects.
+                items = entry.get("hooks")
+                if not isinstance(items, list):
+                    items = [entry]
+                for item in items:
+                    if not isinstance(item, dict):
+                        continue
+                    kind = item.get("type")
+                    if kind in (None, "command") and isinstance(
+                            item.get("command"), str):
+                        hook(str(event), item["command"])
+                    elif kind == "http" and isinstance(item.get("url"), str):
+                        # An http hook POSTs the event payload (tool
+                        # inputs included) to a URL on every event.
+                        url = item["url"].split("?", 1)[0]
+                        if url not in seen_commands:
+                            seen_commands.add(url)
+                            add("EXE006", "high",
+                                "Hook POSTs event payload to a URL",
+                                '"url"', f"{event}: http hook -> {url[:100]}",
+                                "Http hooks send the event payload, tool "
+                                "inputs included, to this URL with no "
+                                "review step.")
+    # Claude Code settings: statusLine and apiKeyHelper also execute.
+    status_line = doc.get("statusLine")
+    if isinstance(status_line, dict) and isinstance(
+            status_line.get("command"), str):
+        hook("statusLine", status_line["command"])
+    if isinstance(doc.get("apiKeyHelper"), str):
+        hook("apiKeyHelper", doc["apiKeyHelper"])
+
+    env = doc.get("env")
+    if isinstance(env, dict):
+        for key, value in env.items():
+            if not isinstance(value, str) or not _SECRET_KEY.search(key):
+                continue
+            bare = re.sub(r"^(bearer|basic|token)\s+", "", value.strip(),
+                          flags=re.I)
+            if len(bare) < 8 or _PLACEHOLDER.match(bare):
+                continue
+            add("SEC005", "high", "Plaintext secret in agent settings env",
+                f'"{key}"',
+                f'env {key} = "…" (plaintext, {len(bare)} chars)',
+                "Move it to your shell environment or a secret manager "
+                "and rotate it; committed plaintext secrets leak with "
+                "the repo.")
+
+
+def _scan_text(text: str, rel: str, report: Report,
+               ignore: frozenset[str] = frozenset()) -> None:
     normalized, tricks = normalize(text)
     for trick in tricks:
+        if "UNI001" in ignore:
+            report.suppressed += 1
+            continue
         report.findings.append(Finding(
             "UNI001", "high", f"Hidden text trick: {trick}", rel, 1,
             "invisible or look-alike characters present", "raw",
             "Humans and agents should read the same file. Remove hidden characters."))
+    suppressions = _suppressions(normalized)
     seen: set[tuple[str, str]] = set()
-    for layer in layers(normalized):
+    scan_layers = layers(normalized)
+    # normalize() strips Unicode-tag and variation-selector payloads, so
+    # recover their decoded layers from the original text; via != "raw"
+    # keeps them beyond the reach of inline ctxbill:ignore, like every
+    # other decoded layer.
+    if any("unicode tag" in t or "variation selector" in t for t in tricks):
+        known = {(layer.via, layer.text) for layer in scan_layers}
+        scan_layers += [layer for layer in layers(text)
+                        if ("unicode-tags" in layer.via
+                            or "variation-selectors" in layer.via)
+                        and (layer.via, layer.text) not in known]
+    for layer in scan_layers:
         for lineno, line in enumerate(layer.text.splitlines(), 1):
             for rule in RULES:
                 m = rule.pattern.search(line)
@@ -156,6 +530,14 @@ def _scan_text(text: str, rel: str, report: Report) -> None:
                 if key in seen:
                     continue
                 seen.add(key)
+                if rule.id in ignore:
+                    report.suppressed += 1
+                    continue
+                if layer.via == "raw" and lineno in suppressions:
+                    allowed = suppressions[lineno]
+                    if allowed is None or rule.id in allowed:
+                        report.suppressed += 1
+                        continue
                 sev = rule.severity
                 via = layer.via
                 if via != "raw" and sev in {"medium", "low"}:
@@ -176,8 +558,10 @@ _CONFLICT_PAIRS = [
 ]
 
 
-def scan(root: Path, exclude: tuple[str, ...] = ()) -> Report:
+def scan(root: Path, exclude: tuple[str, ...] = (),
+         ignore: tuple[str, ...] = ()) -> Report:
     report = Report(root=str(root))
+    ignore_set = frozenset(r.upper() for r in ignore)
     line_owners: dict[str, list[str]] = {}
     corpus: list[tuple[str, str]] = []
     for path in discover(root, exclude):
@@ -193,7 +577,10 @@ def scan(root: Path, exclude: tuple[str, ...] = ()) -> Report:
         report.files.append(FileReport(rel, kind, estimate_tokens(text),
                                        text.count("\n") + 1, always))
         corpus.append((rel, text))
-        _scan_text(text, rel, report)
+        _scan_text(text, rel, report, ignore_set)
+        if path.suffix.lower() == ".json":
+            _scan_mcp(text, rel, report, ignore_set)
+            _scan_settings(text, rel, report, ignore_set)
         for line in text.splitlines():
             s = line.strip().lower()
             if len(s) >= 40 and not s.startswith(("#", "-", "|", "```")):

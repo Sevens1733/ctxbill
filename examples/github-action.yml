@@ -1,0 +1,22 @@
+# Copy to .github/workflows/ctxbill.yml in your repo.
+# One step: scans AGENTS.md / CLAUDE.md / skills / MCP configs on every PR,
+# comments an A–F grade card, and fails on high-severity findings.
+name: ctxbill
+on: [pull_request]
+
+permissions:
+  contents: read
+  pull-requests: write   # for the grade-card comment
+
+jobs:
+  ctxbill:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Sevens1733/ctxbill@main
+        with:
+          fail-on: high        # critical | high | medium | never
+          # comment: "false"   # turn off the PR grade card
+          # sarif-file: ctxbill.sarif   # + upload-sarif for code scanning
+          # baseline: ctxbill-baseline.json   # only fail on new findings
+          # max-tokens: 4000   # fail if the token tax exceeds 4k/turn

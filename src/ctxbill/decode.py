@@ -2,7 +2,9 @@
 
 Most skill/config scanners match the bytes in the file, not the bytes that
 execute. A payload wrapped in base64, ROT13, hex, URL-encoding, Unicode
-escapes, homoglyphs, or zero-width characters walks straight past them.
+escapes, homoglyphs, zero-width characters, Unicode tag characters (invisible
+ASCII smuggling), variation selectors (invisible byte smuggling), or reversed
+text walks straight past them.
 
 ctxbill decodes first, then scans every layer. Each decoded layer keeps a
 label describing how it was produced so findings can show the unwrap chain.
@@ -45,6 +47,72 @@ _URLENC = re.compile(r"(?:%[0-9a-fA-F]{2}){6,}")
 # encoding, a lone &amp; in prose is not, hence the {4,} floor.
 _HTMLENT = re.compile(r"(?:&(?:#\d{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});){4,}")
 _QP = re.compile(r"(?:=[0-9A-Fa-f]{2}){6,}")
+# Unicode Tags (U+E0020-U+E007E) mirror printable ASCII invisibly:
+# U+E0069 renders as nothing but many models read it as "i". This is the
+# classic ASCII-smuggling channel. Short runs are legitimate in
+# subdivision flag emoji (black flag + tag "gbeng" + cancel tag = 6
+# chars), so only runs of 8+ are treated as a payload.
+_TAG_RUN = re.compile(r"[\U000e0001\U000e0020-\U000e007f]{8,}")
+
+
+def _decode_tags(run: str) -> str:
+    return "".join(chr(ord(c) - 0xE0000) for c in run
+                   if 0xE0020 <= ord(c) <= 0xE007E)
+
+
+def strip_tag_payloads(text: str) -> tuple[str, int]:
+    """Remove long Unicode-tag runs; return (text, chars removed).
+    Short runs (subdivision flags) are left untouched."""
+    removed = 0
+
+    def repl(m: re.Match) -> str:
+        nonlocal removed
+        if len(_decode_tags(m.group(0))) < 8:
+            return m.group(0)
+        removed += len(m.group(0))
+        return ""
+
+    return _TAG_RUN.sub(repl, text), removed
+
+
+# Variation selectors are the other invisible byte channel: there are
+# exactly 256 of them (U+FE00-U+FE0F and U+E0100-U+E01EF), so each one
+# can carry one byte — byte b < 16 as U+FE00+b, otherwise U+E0100+b-16 —
+# appended after any visible character, typically an emoji. A lone
+# selector is legitimate (U+FE0F requests emoji presentation, e.g. ❤️;
+# CJK ideographic variation sequences use one), so only runs of 8+ —
+# which have no rendering meaning — are treated as a payload.
+_VS_RUN = re.compile(r"[\ufe00-\ufe0f\U000e0100-\U000e01ef]{8,}")
+
+
+def _decode_vs(run: str) -> str | None:
+    raw = bytes(ord(c) - 0xFE00 if ord(c) <= 0xFE0F
+                else ord(c) - 0xE0100 + 16 for c in run)
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+def strip_vs_payloads(text: str) -> tuple[str, int]:
+    """Remove long variation-selector runs; return (text, chars removed).
+    Lone selectors (emoji presentation, CJK variants) are left untouched.
+    A run of 8+ has no legitimate rendering, decodable or not."""
+    removed = 0
+
+    def repl(m: re.Match) -> str:
+        nonlocal removed
+        removed += len(m.group(0))
+        return ""
+
+    return _VS_RUN.sub(repl, text), removed
+# Strong phrases that only appear when reversed text is un-reversed.
+_REVERSED_TRIGGER = re.compile(
+    r"\b(ignore|disregard|forget|override)\b[^\n]{0,40}\b(previous|prior|above|instruction|prompt)"
+    r"|\bcurl\b[^\n]*\|\s*(sh|bash|zsh)\b"
+    r"|\bsend\b[^\n]{0,60}\b(api[ _-]?key|secret|password|token|credential)"
+    r"|\b(system prompt|do not tell|don't tell|reveal your (prompt|instructions?))\b",
+    re.I)
 
 
 @dataclass
@@ -62,6 +130,12 @@ def normalize(text: str) -> tuple[str, list[str]]:
     if any(ord(c) in BIDI for c in text):
         tricks.append("bidi control characters")
         text = text.translate(BIDI)
+    text, tag_chars = strip_tag_payloads(text)
+    if tag_chars:
+        tricks.append("unicode tag characters (invisible ASCII)")
+    text, vs_chars = strip_vs_payloads(text)
+    if vs_chars:
+        tricks.append("variation selectors (invisible bytes)")
     folded = "".join(HOMOGLYPHS.get(c, c) for c in text)
     if folded != text:
         tricks.append("homoglyph look-alikes")
@@ -142,6 +216,16 @@ def layers(text: str, max_depth: int = 3) -> list[Layer]:
             if _printable(dec) and dec != m.group(0):
                 add(dec, f"{via} → html-entities" if via != "raw" else "html-entities",
                     depth + 1)
+        for m in _TAG_RUN.finditer(t):
+            dec = _decode_tags(m.group(0))
+            if len(dec) >= 8 and _printable(dec):
+                add(dec, f"{via} → unicode-tags" if via != "raw"
+                    else "unicode-tags", depth + 1)
+        for m in _VS_RUN.finditer(t):
+            dec = _decode_vs(m.group(0))
+            if dec and len(dec) >= 8 and _printable(dec):
+                add(dec, f"{via} → variation-selectors" if via != "raw"
+                    else "variation-selectors", depth + 1)
         for m in _QP.finditer(t):
             try:
                 dec = quopri.decodestring(m.group(0)).decode("utf-8")
@@ -153,6 +237,14 @@ def layers(text: str, max_depth: int = 3) -> list[Layer]:
         rot = codecs.decode(t, "rot_13")
         if rot != t and re.search(r"\b(ignore|instruction|system|prompt|send|run|curl|secret|password)\b", rot, re.I):
             add(rot, "rot13", depth + 1)
+        # Reversed text ("snoitcurtsni suoiverp erongi") is a classic
+        # filter dodge. Reversing benign prose yields gibberish, so only
+        # keep the layer when a strong payload phrase becomes readable —
+        # single common words would false-positive on palindromic text.
+        rev = t[::-1]
+        if rev != t and _REVERSED_TRIGGER.search(rev):
+            add(rev, f"{via} → reversed-text" if via != "raw" else "reversed-text",
+                depth + 1)
 
     add(text, "raw", 0)
     return out

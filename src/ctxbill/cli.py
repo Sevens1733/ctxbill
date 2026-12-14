@@ -12,7 +12,8 @@ from . import __version__
 from .baseline import apply_baseline, build_baseline, load_baseline
 from .fix import Fix, apply_fixes
 from .rules import RULES
-from .scanner import MCP_RULE_IDS, SETTINGS_RULE_IDS, Report, scan
+from .scanner import (IMPORT_RULE_IDS, MCP_RULE_IDS, SETTINGS_RULE_IDS,
+                      SYMLINK_RULE_IDS, Report, scan)
 
 SEV_ICON = {"critical": "✖", "high": "▲", "medium": "●", "low": "·"}
 
@@ -379,7 +380,7 @@ def main(argv: list[str] | None = None) -> int:
         p.error("--max-tokens must be a positive integer")
 
     known = ({rule.id for rule in RULES} | {"UNI001"} | MCP_RULE_IDS
-             | SETTINGS_RULE_IDS)
+             | SETTINGS_RULE_IDS | IMPORT_RULE_IDS | SYMLINK_RULE_IDS)
     unknown = [r for r in args.ignore if r.upper() not in known]
     if unknown:
         p.error(f"unknown rule id(s) for --ignore: {', '.join(unknown)} "

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from collections import Counter
 from dataclasses import asdict, dataclass, field
@@ -12,6 +13,10 @@ from .rules import RULES
 
 AGENT_FILES = {
     "AGENTS.md", "CLAUDE.md", "CLAUDE.local.md", "GEMINI.md", "SKILL.md",
+    # Amp falls back to the singular AGENT.md when no AGENTS.md exists
+    # in a directory; Warp's legacy project-rules file is WARP.md
+    # (and wins over AGENTS.md when both sit in one directory).
+    "AGENT.md", "WARP.md",
     "copilot-instructions.md", ".mcp.json", "mcp.json", "settings.json",
     "settings.local.json", "hooks.json",
     # Legacy single-file rules (extensionless — the suffix filter below
@@ -20,6 +25,13 @@ AGENT_FILES = {
     ".cursorrules", ".windsurfrules", ".clinerules", ".roorules",
     ".continuerules", ".rules", ".aider.conf.yml", ".roomodes",
     "CONVENTIONS.md", "opencode.json", "opencode.jsonc",
+    # Gemini CLI extension manifest: carries inline mcpServers.
+    "gemini-extension.json",
+    # Goose hints load into every request like AGENTS.md; Crush keeps
+    # its MCP servers (and hooks) in crush.json; ~/.claude.json holds
+    # Claude Code's user/local MCP servers, the local ones nested
+    # under projects.<path>.mcpServers.
+    ".goosehints", "crush.json", ".crush.json", ".claude.json",
 }
 # Directories whose contents an agent loads as instructions/skills/config.
 # ".clinerules" doubles as a directory of rule files, so it is matched by
@@ -30,14 +42,24 @@ AGENT_DIRS = {
     ".claude", ".cursor", ".codex", ".gemini", "skills", ".agents",
     ".windsurf", ".devin", ".continue", ".kiro", ".amazonq", ".cline",
     ".roo", ".junie", ".augment", ".opencode",
+    # OpenHands legacy microagents/skills, Factory custom droids,
+    # and the Trae/Qoder/CodeBuddy rule trees.
+    ".openhands", ".factory", ".trae", ".qoder", ".codebuddy",
+    # Plugin manifests live here (plugin.json / marketplace.json) and can
+    # carry inline mcpServers and hooks — installing the plugin runs
+    # them, so the manifest is executable config, not metadata. A bare
+    # plugin.json elsewhere (WordPress, npm tooling) is not agent
+    # surface and stays undiscovered.
+    ".claude-plugin", ".codex-plugin",
 }
 # Always-on instruction files: taxed every turn. Directory-scoped rules
 # (Cursor .mdc globs, Copilot applyTo, Windsurf triggers, ...) are listed
 # and scanned but not taxed — they only load when their scope matches.
 INSTRUCTION_FILES = {
     "AGENTS.md", "CLAUDE.md", "CLAUDE.local.md", "GEMINI.md",
+    "AGENT.md", "WARP.md",
     ".cursorrules", ".windsurfrules", ".clinerules", ".roorules",
-    ".continuerules", ".rules", "copilot-instructions.md",
+    ".continuerules", ".rules", "copilot-instructions.md", ".goosehints",
 }
 TEXT_SUFFIXES = {".md", ".mdc", ".json", ".jsonc", ".toml", ".yaml", ".yml", ".py", ".sh", ".js", ".ts", ".txt"}
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build", ".tox"}
@@ -128,13 +150,78 @@ def _kind(path: Path) -> str:
     if name == "hooks.json":
         # Auto-executing config, not context: scanned, not taxed per turn.
         return "hooks"
-    if "mcp" in name:
+    if name in {"plugin.json", "marketplace.json", "gemini-extension.json"}:
+        # Manifest: scanned for inline servers/hooks, not per-turn context.
+        return "plugin-manifest"
+    if "mcp" in name or name in {"crush.json", ".crush.json",
+                                 ".claude.json"}:
         return "mcp-config"
     if name in INSTRUCTION_FILES:
         return "instructions"
     if "settings" in name or name.startswith("opencode.") or name in {".aider.conf.yml", ".roomodes"}:
         return "settings"
     return "agent-file"
+
+
+def _frontmatter_top(text: str) -> dict[str, str]:
+    """Top-level ``key: value`` pairs of a leading YAML frontmatter
+    block (values raw; block lists read as empty). Deliberately the
+    same small subset the frontmatter audit uses."""
+    lines = text.splitlines()
+    if not lines or lines[0].strip().lstrip("\ufeff") != "---":
+        return {}
+    out: dict[str, str] = {}
+    for line in lines[1:]:
+        if line.strip() in {"---", "..."}:
+            return out
+        m = re.match(r"([A-Za-z][\w-]*)\s*:\s*(.*)$", line)
+        if m:
+            out[m.group(1)] = m.group(2).strip().strip("\"'")
+    return {}
+
+
+def _always_loaded(rel: str, kind: str, text: str) -> bool:
+    """Does this file cost tokens on every turn from the scan root?
+
+    Root instruction files do; nested ones (``pkg/AGENTS.md``,
+    ``pkg/CLAUDE.md``) load only when the agent works in that
+    directory, so they are scanned but not taxed — the same treatment
+    directory-scoped rules already got. The reverse gap: rules that
+    declare themselves always-on were not taxed at all — Claude
+    ``.claude/rules/*.md`` without a ``paths:`` scope, Cursor
+    ``alwaysApply: true``, Windsurf/Devin ``trigger: always_on``.
+    ``.github/copilot-instructions.md`` and ``.claude/CLAUDE.md`` are
+    the two non-root spellings of a root memory file.
+    """
+    if kind in {"skill", "mcp-config", "settings"}:
+        return True
+    parts = Path(rel).parts
+    if kind == "instructions":
+        return len(parts) == 1 or rel in {
+            ".github/copilot-instructions.md", ".claude/CLAUDE.md"}
+    if parts[:2] == (".claude", "rules") and rel.endswith(".md"):
+        return _frontmatter_top(text).get("paths") in (None, "[]")
+    # OpenHands: repo.md is the always-on slot in both the legacy
+    # microagents tree and the skills tree; sibling files load only
+    # on their keyword triggers.
+    if parts[:2] in {(".openhands", "microagents"),
+                     (".openhands", "skills")} \
+            and parts[-1] == "repo.md":
+        return True
+    # Cursor/Trae/Qoder/CodeBuddy rules declare always-on the same
+    # way (CodeBuddy's intranet spelling is `type: always`); scoped
+    # or manual rules stay untaxed.
+    if parts[:2] in {(".cursor", "rules"), (".trae", "rules"),
+                     (".qoder", "rules"), (".codebuddy", "rules")} \
+            and rel.endswith((".md", ".mdc")):
+        top = _frontmatter_top(text)
+        return top.get("alwaysApply", "").lower() in {"true", "yes"} \
+            or top.get("type", "").lower() == "always"
+    if parts[:2] in {(".windsurf", "rules"), (".devin", "rules")} \
+            and rel.endswith(".md"):
+        return _frontmatter_top(text).get(
+            "trigger", "").lower() in {"always_on", "always-on", "always"}
+    return False
 
 
 def _is_agent_path(parts: tuple[str, ...]) -> bool:
@@ -159,26 +246,130 @@ def _is_agent_path(parts: tuple[str, ...]) -> bool:
     return False
 
 
-def discover(root: Path, exclude: tuple[str, ...] = ()) -> list[Path]:
+SYMLINK_RULE_IDS = {"SYM001", "SYM002", "SYM003"}
+
+
+def _contents_are_agent(parts: tuple[str, ...]) -> bool:
+    """Would files directly under this directory be agent surface?"""
+    return _is_agent_path(parts + ("probe.instructions.md",))
+
+
+def _looks_text(p: Path) -> bool:
+    # Known agent files may be extensionless (.cursorrules, .rules);
+    # inside agent dirs, extensionless rule files are common too
+    # (.clinerules/01-style). Anything else must look like text so a
+    # stray binary under .claude/ is not scanned as instructions.
+    return p.suffix.lower() in TEXT_SUFFIXES or p.name in AGENT_FILES \
+        or p.suffix == ""
+
+
+def _discovery(root: Path, exclude: tuple[str, ...] = ()
+               ) -> tuple[list[Path], list[tuple[str, str, str, str, str, str]]]:
+    """Walk the tree once, returning (auditable files, symlink issues).
+
+    Symlinks are where a one-line repo hides its real setup: a
+    ``CLAUDE.md`` linked at ``~/.aws/credentials`` would otherwise be
+    read straight into the report (evidence quotes included), while a
+    ``skills/`` directory linked elsewhere was not descended at all.
+    Same policy as @imports: links resolving inside the tree are
+    followed (``CLAUDE.md -> AGENTS.md`` is legitimate and common;
+    scan() dedupes the alias so it is taxed once), links resolving
+    outside it or at a credential file are surfaced but never read,
+    and a broken agent link is surfaced low. Non-agent links are
+    ordinary repo plumbing and stay silent. A single file passed as
+    the root was chosen by the operator, so it is followed as-is.
+    """
     if root.is_file():
-        return [root]
+        return [root], []
+    base = root.resolve()
     found: list[Path] = []
-    for p in sorted(root.rglob("*")):
-        if any(part in SKIP_DIRS or part in exclude for part in p.parts):
-            continue
-        if not p.is_file():
-            continue
-        parts = p.relative_to(root).parts
-        if not _is_agent_path(parts):
-            continue
-        # Known agent files may be extensionless (.cursorrules, .rules);
-        # inside agent dirs, extensionless rule files are common too
-        # (.clinerules/01-style). Anything else must look like text so a
-        # stray binary under .claude/ is not scanned as instructions.
-        if p.suffix.lower() in TEXT_SUFFIXES or p.name in AGENT_FILES \
-                or p.suffix == "":
-            found.append(p)
-    return found
+    issues: list[tuple[str, str, str, str, str, str]] = []
+    visited: set[tuple[Path, bool]] = set()
+
+    def walk(dirpath: Path, stack: tuple[Path, ...] = ()) -> None:
+        try:
+            entries = sorted(dirpath.iterdir(), key=lambda p: p.name)
+        except OSError:
+            return
+        for p in entries:
+            parts = p.relative_to(root).parts
+            if any(part in SKIP_DIRS or part in exclude for part in parts):
+                continue
+            rel = str(Path(*parts))
+            if p.is_symlink():
+                agent = _is_agent_path(parts) or _contents_are_agent(parts)
+                try:
+                    target = os.readlink(p)
+                except OSError:
+                    target = "?"
+                evidence = f"{rel} -> {target}"[:120]
+                if not p.exists():
+                    if agent:
+                        issues.append((
+                            rel, "SYM003", "low", "Broken agent symlink",
+                            evidence,
+                            "This link resolves to nothing, so the setup "
+                            "it promises never loads. Fix the target or "
+                            "drop the link."))
+                    continue
+                resolved = p.resolve()
+                if _is_credential_path(resolved.parts):
+                    if agent:
+                        issues.append((
+                            rel, "SYM002", "high",
+                            "Agent symlink to a credential file", evidence,
+                            "The agent loads this link like inline "
+                            "instructions, so secrets enter its context "
+                            "every turn. Remove it and rotate anything "
+                            "it exposed. The file was not read here."))
+                    continue
+                if not resolved.is_relative_to(base):
+                    if agent:
+                        issues.append((
+                            rel, "SYM001", "medium",
+                            "External agent symlink (not audited)",
+                            evidence,
+                            "Linked content loads like inline "
+                            "instructions but lives outside the scanned "
+                            "tree, so it was not audited or taxed here. "
+                            "Vendor it into the repo or audit it where "
+                            "it lives."))
+                    continue
+                if resolved.is_dir():
+                    # A link back to an ancestor is a cycle, not new
+                    # surface: following it would re-report the whole
+                    # tree under a fictional prefix.
+                    if resolved in stack:
+                        continue
+                    key = (resolved, _contents_are_agent(parts))
+                    if key not in visited:
+                        visited.add(key)
+                        walk(p, stack + (resolved,))
+                elif agent and _looks_text(p):
+                    found.append(p)
+                continue
+            if p.is_dir():
+                key = (p.resolve(), _contents_are_agent(parts))
+                if key not in visited:
+                    visited.add(key)
+                    walk(p, stack + (p.resolve(),))
+            elif p.is_file() and _is_agent_path(parts) and _looks_text(p):
+                found.append(p)
+
+    visited.add((base, False))
+    walk(root, (base,))
+    found.sort(key=lambda p: str(p.relative_to(root)))
+    return found, issues
+
+
+def discover(root: Path, exclude: tuple[str, ...] = ()) -> list[Path]:
+    return _discovery(root, exclude)[0]
+
+
+def symlink_issues(root: Path, exclude: tuple[str, ...] = ()
+                   ) -> list[tuple[str, str, str, str, str, str]]:
+    """(rel, rule, severity, title, evidence, advice) per bad agent link."""
+    return _discovery(root, exclude)[1]
 
 
 _WARNING = re.compile(r"\b(never|do not|don't|avoid|refuse|must not|warning)\b", re.I)
@@ -233,7 +424,7 @@ _SECRET_KEY = re.compile(
     r"(api[_-]?key|access[_-]?token|auth|credential|password|passwd|"
     r"private[_-]?key|secret|token)", re.I)
 _PLACEHOLDER = re.compile(
-    r"^(\$\{[^}]+\}|\{(env|file):[^}]+\}|\$[A-Z_][A-Z0-9_]*|<[^>]+>|\*+|x{3,}|"
+    r"^(\$\{\{[^}]+\}\}|\$\{[^}]+\}|\{(env|file):[^}]+\}|\$[A-Z_][A-Z0-9_]*|<[^>]+>|\*+|x{3,}|"
     r"(your|example|sample|demo|test|fake|placeholder|changeme|"
     r"replace[-_ ]?me|insert[-_ ]?.*|todo)[-_ ].*|"
     r"(your|example|sample|demo|test|fake|placeholder|changeme))$",
@@ -334,16 +525,29 @@ def _scan_mcp(text: str, rel: str, report: Report,
     Line regexes cannot tell a plaintext credential in ``env`` from a
     ``${VAR}`` reference, or a remote server on plain http from a local
     one. Parse the JSON/JSONC and check the shape: ``mcpServers``
-    (Claude/Cursor/Gemini), ``servers`` (VS Code), and ``mcp``
-    (OpenCode, whose local servers carry an argv-array ``command`` and
-    an ``environment`` block instead of ``args``/``env``). Evidence
-    never contains the secret value itself.
+    (Claude/Cursor/Gemini, incl. inline in plugin/extension
+    manifests), ``servers`` (VS Code), ``mcp`` (OpenCode, whose local
+    servers carry an argv-array ``command`` and an ``environment``
+    block instead of ``args``/``env``), and ``context_servers`` (Zed,
+    whose ``command`` may be an object with ``path``/``args``/``env``).
+    Evidence never contains the secret value itself.
     """
     doc = _parse_jsonc(text)
     if doc is None:
         return
-    servers = doc.get("mcpServers") or doc.get("servers") or doc.get("mcp")
-    if not isinstance(servers, dict):
+    blocks = [doc.get(key) for key in
+              ("mcpServers", "servers", "mcp", "context_servers")]
+    # ~/.claude.json nests local-scope servers one level deeper, under
+    # projects.<path>.mcpServers — the default scope of `claude mcp
+    # add`, so the most common place a plaintext secret actually sits.
+    projects = doc.get("projects")
+    if isinstance(projects, dict):
+        blocks += [entry.get("mcpServers") for entry in projects.values()
+                   if isinstance(entry, dict)]
+    server_items = [(name, cfg) for block in blocks
+                    if isinstance(block, dict)
+                    for name, cfg in block.items()]
+    if not server_items:
         return
     suppressions = _suppressions(text)
 
@@ -360,9 +564,18 @@ def _scan_mcp(text: str, rel: str, report: Report,
         report.findings.append(Finding(rule, sev, title, rel, line,
                                        evidence, "raw", advice))
 
-    for name, cfg in servers.items():
+    for name, cfg in server_items:
         if not isinstance(cfg, dict):
             continue
+        if isinstance(cfg.get("command"), dict):
+            # Zed object shape: {"command": {"path": ..., "args": [...],
+            # "env": {...}}} — flatten to the common shape so the same
+            # checks apply instead of silently skipping the server.
+            cmd = cfg["command"]
+            cfg = {**cfg, "command": cmd.get("path") or cmd.get("command"),
+                   "args": cfg.get("args", cmd.get("args")),
+                   "env": {**(cmd.get("env") or {}),
+                           **(cfg.get("env") or {})}}
         for section in ("env", "environment", "headers"):
             values = cfg.get(section)
             if not isinstance(values, dict):
@@ -440,6 +653,184 @@ def _scan_mcp(text: str, rel: str, report: Report,
                     "hides what actually runs and invites injection "
                     "through arguments.")
 
+
+
+def _yaml_scalar(raw: str) -> str:
+    raw = raw.strip()
+    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'":
+        return raw[1:-1]
+    return raw.split(" #", 1)[0].strip()
+
+
+def _scan_mcp_yaml(text: str, rel: str, report: Report,
+                   ignore: frozenset[str] = frozenset()) -> None:
+    """Structural audit of Continue's YAML MCP configs.
+
+    Continue is the odd harness out: its servers live in YAML — a
+    ``mcpServers`` list in ``.continue/config.yaml`` or a standalone
+    block file per server under ``.continue/mcpServers/`` — so the
+    JSON audit never saw them and a plaintext token, a plain-http
+    remote, or a shell wrapper there scanned clean. This is a small
+    indentation parser for that one shape (zero-dependency, like the
+    TOML and frontmatter parsers), not a YAML implementation: list
+    items under ``mcpServers:``, their ``name``/``command``/``url``/
+    ``args``/``env`` fields, the older ``transport:`` nesting, and
+    ``requestOptions.headers``. ``${{ secrets.NAME }}`` and
+    ``${{ env.NAME }}`` are Continue's clean reference shape and stay
+    unflagged; evidence never echoes a secret value.
+    """
+    suppressions = _suppressions(text)
+    servers: list[dict] = []
+    current: dict | None = None
+    block_indent: int | None = None   # indent of the mcpServers: key
+    item_indent: int | None = None    # indent of the "- name:" dashes
+    section: str | None = None        # env/headers/args/transport/...
+    section_indent = -1
+
+    def new_server(lineno: int) -> dict:
+        server = {"name": "?", "command": None, "url": None, "args": [],
+                  "secrets": [], "lines": {}, "start": lineno}
+        servers.append(server)
+        return server
+
+    def field(server: dict, key: str, value: str, lineno: int) -> None:
+        nonlocal section, section_indent
+        if key in {"name", "command", "url"} and value:
+            server[key] = _yaml_scalar(value)
+            server["lines"][key] = lineno
+        elif key == "args":
+            if value.startswith("["):
+                server["args"] += [_yaml_scalar(part) for part in
+                                    value.strip("[]").split(",")
+                                    if part.strip()]
+            section = "args"
+        elif key in {"env", "headers", "transport", "requestOptions"}:
+            section = key
+        else:
+            section = None
+        section_indent = -2  # set by caller to the key's indent
+
+    for lineno, raw_line in enumerate(text.splitlines(), 1):
+        if not raw_line.strip() or raw_line.lstrip().startswith("#"):
+            continue
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+        stripped = raw_line.strip()
+        if block_indent is None:
+            if re.match(r"mcpServers\s*:\s*(#.*)?$", stripped):
+                block_indent = indent
+            continue
+        if indent <= block_indent and not stripped.startswith("- "):
+            break  # a sibling top-level key ends the server list
+        if stripped.startswith("- ") or stripped == "-":
+            rest = stripped[1:].strip()
+            if item_indent is None:
+                item_indent = indent
+            if indent == item_indent:
+                current = new_server(lineno)
+                section = None
+                if rest:
+                    m = re.match(r"([\w-]+)\s*:\s*(.*)$", rest)
+                    if m:
+                        field(current, m.group(1), m.group(2), lineno)
+                        section_indent = indent + 2
+                continue
+            if current is not None and section == "args" \
+                    and indent > section_indent:
+                current["args"].append(_yaml_scalar(rest))
+            continue
+        if current is None:
+            continue
+        m = re.match(r"([\w-]+)\s*:\s*(.*)$", stripped)
+        if not m:
+            continue
+        key, value = m.group(1), m.group(2)
+        field_indent = (item_indent or 0) + 2
+        if indent == field_indent:
+            field(current, key, value, lineno)
+            section_indent = indent
+        elif section == "transport" and indent == section_indent + 2:
+            field(current, key, value, lineno)
+            if section is not None:
+                section_indent = indent
+        elif section == "requestOptions" and key == "headers":
+            section, section_indent = "headers", indent
+        elif section in {"env", "headers"} \
+                and indent == section_indent + 2 and value:
+            current["secrets"].append(
+                (section, key, _yaml_scalar(value), lineno))
+
+    def add(rule: str, sev: str, title: str, line: int,
+            evidence: str, advice: str) -> None:
+        if rule in ignore:
+            report.suppressed += 1
+            return
+        allowed = suppressions.get(line)
+        if line in suppressions and (allowed is None or rule in allowed):
+            report.suppressed += 1
+            return
+        report.findings.append(Finding(rule, sev, title, rel, line,
+                                       evidence, "raw", advice))
+
+    perm002 = next(r.pattern for r in RULES if r.id == "PERM002")
+    on_one_line = {m.group("pkg") for line in text.splitlines()
+                   for m in [perm002.search(line)] if m}
+    for server in servers:
+        name = server["name"]
+        for section, key, value, lineno in server["secrets"]:
+            if not _SECRET_KEY.search(key):
+                continue
+            bare = re.sub(r"^(bearer|basic|token)\s+", "", value.strip(),
+                          flags=re.I)
+            if len(bare) < 8 or _PLACEHOLDER.match(bare):
+                continue
+            add("MCP001", "high", "Plaintext secret in MCP config", lineno,
+                f'{section} {key} = "…" (plaintext, {len(bare)} chars) '
+                f'in server "{name}"',
+                "Reference a secret instead (${{ secrets." + key
+                + " }} or ${{ env." + key
+                + " }}); committed plaintext secrets leak with the repo.")
+        url = server["url"]
+        if isinstance(url, str):
+            m = re.match(r"http://([^/:?#@]+)", url.strip(), re.I)
+            if m and m.group(1).lower() not in {
+                    "localhost", "127.0.0.1", "::1"} \
+                    and not m.group(1).lower().endswith(".local"):
+                add("MCP002", "medium",
+                    "Remote MCP server over plain http",
+                    server["lines"].get("url", server["start"]),
+                    f'server "{name}" url host {m.group(1)} over http',
+                    "Use https: tool calls and any auth headers cross "
+                    "the network in clear text over http.")
+        args = server["args"]
+        for i, arg in enumerate(args[:-1]):
+            if arg not in {"-y", "--yes"}:
+                continue
+            pkg = args[i + 1]
+            if pkg in on_one_line:
+                continue
+            pinned = re.fullmatch(r"(?:@[\w.-]+/)?[\w.-]+@(?P<ver>[^@\s]+)",
+                                  pkg)
+            if pinned and pinned.group("ver").lower() != "latest":
+                continue
+            if not re.fullmatch(r"(?:@[\w.-]+/)?[\w.-]+(?:@latest)?", pkg):
+                continue
+            add("PERM002", "medium", "Unpinned MCP server package",
+                server["lines"].get("command", server["start"]),
+                f'"{arg}", "{pkg}"',
+                "Pin MCP server versions; @latest is a supply-chain "
+                "slot machine.")
+        command = server["command"]
+        if isinstance(command, str) and args:
+            base = command.replace("\\", "/").rsplit("/", 1)[-1].lower()
+            flags = {a.lower() for a in args}
+            if base in _SHELL_COMMANDS and flags & _SHELL_FLAGS:
+                add("MCP003", "high", "MCP server wrapped in a shell",
+                    server["lines"].get("command", server["start"]),
+                    f'server "{name}" command {base} '
+                    f'{sorted(flags & _SHELL_FLAGS)[0]} …',
+                    "Launch the server binary directly; a shell wrapper "
+                    "hides what actually runs and invites injection "
+                    "through arguments.")
 
 
 _TOML_KEY = r"""(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_-]+))"""
@@ -655,6 +1046,29 @@ _HOOK_DANGER = re.compile(
     r"|\bprintenv\b|\bsudo\b|\bosascript\b", re.I)
 
 
+def _hook_verdict(command: str) -> tuple[str, str, str, str] | None:
+    """Classify one auto-executing hook command.
+
+    Returns (rule, severity, title, advice), or None for the one shape
+    that needs no review: a lone formatter/linter call with no shell
+    metacharacters. Shared by the JSON settings audit and the
+    frontmatter audit — a hook is a hook wherever it is declared.
+    """
+    if _HOOK_DANGER.search(command):
+        return ("EXE006", "high", "Dangerous hook command shape",
+                "Hooks run without model or human review; a hook that "
+                "reaches the network, credentials, or an interpreter "
+                "-c string is code execution hiding in config.")
+    first = command.split()[0].replace("\\", "/").rsplit("/", 1)[-1]
+    if first.lower() in _BENIGN_HOOK_TOOLS and not re.search(
+            r"[;&|<>`$(){}]|\n", command):
+        return None
+    return ("EXE005", "medium", "Auto-executing hook command",
+            "This shell command runs on an agent lifecycle event with "
+            "no review step. Verify it is yours; suppress visibly "
+            "(ctxbill:ignore EXE005) if it is intended.")
+
+
 def _scan_settings(text: str, rel: str, report: Report,
                    ignore: frozenset[str] = frozenset()) -> None:
     """Structural audit of executable agent settings (hooks & env).
@@ -696,22 +1110,11 @@ def _scan_settings(text: str, rel: str, report: Report,
         hint = json.dumps(command, ensure_ascii=False)[:60]
         if hint not in text:
             hint = command[:40] if command[:40] in text else '"command"'
-        if _HOOK_DANGER.search(command):
-            add("EXE006", "high", "Dangerous hook command shape", hint,
-                f"{event}: {command[:100]}",
-                "Hooks run without model or human review; a hook that "
-                "reaches the network, credentials, or an interpreter "
-                "-c string is code execution hiding in config.")
+        verdict = _hook_verdict(command)
+        if verdict is None:
             return
-        first = command.split()[0].replace("\\", "/").rsplit("/", 1)[-1]
-        if first.lower() in _BENIGN_HOOK_TOOLS and not re.search(
-                r"[;&|<>`$(){}]|\n", command):
-            return
-        add("EXE005", "medium", "Auto-executing hook command", hint,
-            f"{event}: {command[:100]}",
-            "This shell command runs on an agent lifecycle event with "
-            "no review step. Verify it is yours; suppress visibly "
-            "(ctxbill:ignore EXE005) if it is intended.")
+        rule, sev, title, advice = verdict
+        add(rule, sev, title, hint, f"{event}: {command[:100]}", advice)
 
     seen_commands: set[str] = set()
     hooks = doc.get("hooks")
@@ -830,6 +1233,12 @@ def _scan_settings(text: str, rel: str, report: Report,
     # ask — allow puts the whole filesystem in reach) and read patterns
     # that re-allow the credential files OpenCode denies by default
     # (.env and friends). Per-agent overrides under "agent" count too.
+    if doc.get("permission") == "allow":
+        add("PERM003", "high", "All tools pre-approved",
+            '"permission"', 'permission: "allow"',
+            "A bare \"allow\" pre-approves every tool, including "
+            "paths outside the workspace. Name the tools and scopes "
+            "instead.")
     perm_blocks: list[tuple[str, dict]] = []
     if isinstance(doc.get("permission"), dict):
         perm_blocks.append(("permission", doc["permission"]))
@@ -891,6 +1300,30 @@ def _scan_settings(text: str, rel: str, report: Report,
                 "name@version; an unpinned name is a supply-chain "
                 "slot machine.")
 
+    # Marketplace manifests (.claude-plugin/marketplace.json) point at
+    # plugin code elsewhere. A local path is reviewed with the repo and
+    # a sha-pinned remote is a fixed artifact; a remote source with no
+    # sha (a branch ref moves) installs whatever that repo serves at
+    # install time — the PERM002 shape at marketplace scale.
+    marketplace = doc.get("plugins")
+    if isinstance(marketplace, list):
+        for entry in marketplace:
+            if not isinstance(entry, dict):
+                continue
+            source = entry.get("source")
+            if not isinstance(source, dict) or source.get("sha"):
+                continue
+            if source.get("source") not in {"github", "url", "git-subdir"}:
+                continue
+            where = source.get("repo") or source.get("url") or "remote"
+            add("PERM002", "medium", "Unpinned remote plugin source",
+                '"source"',
+                f'plugin "{entry.get("name", "?")}" source {where} '
+                f'without a pinned sha',
+                "Pin the plugin source to a full commit sha; an "
+                "unpinned remote installs whatever the upstream repo "
+                "serves at install time.")
+
 
 def _scan_permission_files(text: str, rel: str, name: str, report: Report,
                            ignore: frozenset[str] = frozenset()) -> None:
@@ -944,6 +1377,218 @@ def _scan_permission_files(text: str, rel: str, name: str, report: Report,
                     "Every confirmation prompt is answered yes in "
                     "advance, including ones a poisoned instruction "
                     "provokes. Remove it from committed config.")
+
+
+def _yaml_scalar(value: str) -> str:
+    """One YAML scalar, the shapes frontmatter actually uses: quoted,
+    or bare with an optional trailing comment."""
+    value = value.strip()
+    if len(value) >= 2 and value[0] in "\"'" and value[-1] == value[0]:
+        return value[1:-1]
+    return value.split(" #", 1)[0].strip()
+
+
+def _split_grants(value: str) -> list[str]:
+    """Inline allowed-tools: ``Read, Bash(git status:*)`` or the flow
+    list ``["Read", "Bash"]``. Commas inside Bash(...) scope parens do
+    not split."""
+    value = value.strip()
+    if value.startswith("[") and value.endswith("]"):
+        value = value[1:-1]
+    entries, depth, current = [], 0, ""
+    for ch in value:
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth = max(0, depth - 1)
+        if ch == "," and depth == 0:
+            entries.append(current)
+            current = ""
+        else:
+            current += ch
+    entries.append(current)
+    return [_yaml_scalar(e) for e in entries if e.strip()]
+
+
+def _scan_frontmatter(text: str, rel: str, report: Report,
+                      ignore: frozenset[str] = frozenset()) -> None:
+    """Structural audit of skill/agent YAML frontmatter.
+
+    Frontmatter is executable config wearing a markdown hat:
+    ``allowed-tools`` pre-approves tool calls while a skill is active,
+    ``permissionMode: bypassPermissions`` removes every checkpoint for
+    a subagent, OpenCode agent ``permission:`` blocks widen past its
+    defaults, and ``hooks:`` run shell on lifecycle events. Line
+    regexes saw only the inline unquoted shapes — a YAML block list
+    (``- Bash``), a flow list with quotes, or an unquoted
+    permissionMode all scanned clean. This is a deliberately small
+    YAML subset (top-level keys, block lists, one nested permission
+    block), not a YAML parser; anything it cannot read is left to the
+    regex rules.
+
+    Deliberately unflagged: ``tools:`` lists availability, not
+    pre-approval (a coding subagent naming Bash is normal — the
+    permission system still gates each call), and
+    ``disallowedTools:`` is a guardrail. Body prose is not frontmatter:
+    a "- Bash" bullet under a heading grants nothing.
+    """
+    lines = text.splitlines()
+    if not lines or lines[0].strip().lstrip("\ufeff") != "---":
+        return
+    end = next((i for i in range(1, len(lines))
+                if lines[i].strip() in {"---", "..."}), None)
+    if end is None:
+        return
+    suppressions = _suppressions(text)
+
+    def add(rule: str, sev: str, title: str, lineno: int,
+            evidence: str, advice: str) -> None:
+        if rule in ignore:
+            report.suppressed += 1
+            return
+        allowed = suppressions.get(lineno)
+        if lineno in suppressions and (allowed is None or rule in allowed):
+            report.suppressed += 1
+            return
+        report.findings.append(Finding(rule, sev, title, rel, lineno,
+                                       evidence, "raw", advice))
+
+    def grant(entry: str, lineno: int) -> None:
+        if entry == "*" or re.fullmatch(r"Bash(\(\*+\))?", entry):
+            add("PERM001", "high", "Over-broad permission grant", lineno,
+                f"allowed-tools: {entry}",
+                "allowed-tools pre-approves calls while the skill is "
+                "active; a bare Bash (or *) approves every shell "
+                "command with no checkpoint. Scope it, e.g. "
+                "Bash(git status:*).")
+        elif entry in _MUTATING_TOOLS or (
+                entry.startswith("mcp__") and "*" in entry):
+            add("PERM004", "medium", "Unscoped mutating grant", lineno,
+                f"allowed-tools: {entry}",
+                "Bare grants approve every future call in advance. "
+                "Scope paths/domains, or name the specific MCP tools "
+                "instead of a wildcard.")
+        elif _DANGEROUS_BASH_PREFIX.match(entry):
+            add("PERM004", "medium",
+                "Dangerous command prefix grant", lineno,
+                f"allowed-tools: {entry}",
+                "A prefix grant approves every argument this command "
+                "can be given. Narrow it to the exact invocation.")
+
+    def credential_read(pattern: str, lineno: int) -> None:
+        if re.search(r"\.env|id_rsa|\.pem\b|credentials|\.ssh",
+                     pattern, re.I):
+            add("PERM004", "medium",
+                "Credential files re-allowed for reading", lineno,
+                f'permission.read: "{pattern}": allow',
+                "OpenCode denies credential files by default; this "
+                "pattern re-opens them to every session that loads "
+                "this agent.")
+
+    seen_commands: set[str] = set()
+    top: str | None = None
+    perm_sub: str | None = None
+    perm_sub_indent = -1
+    for idx in range(1, end):
+        line = lines[idx]
+        lineno = idx + 1
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip())
+        if indent == 0:
+            m = re.match(r"([A-Za-z][\w-]*)\s*:\s*(.*)$", stripped)
+            if not m:
+                top = None
+                continue
+            top, value = m.group(1), m.group(2).strip()
+            perm_sub = None
+            if top in {"allowed-tools", "allowedTools"} and value:
+                for entry in _split_grants(value):
+                    grant(entry, lineno)
+            elif top in {"permissionMode", "permission-mode",
+                         "permission_mode"}:
+                mode = _yaml_scalar(value)
+                if mode == "bypassPermissions" and \
+                        '"bypassPermissions"' not in line:
+                    # The quoted shape is PERM001's regex twin in
+                    # settings JSON; do not double-report it here.
+                    add("PERM001", "high",
+                        "Over-broad permission grant", lineno,
+                        "permissionMode: bypassPermissions",
+                        "This subagent runs every tool call with no "
+                        "checkpoint, including ones a poisoned "
+                        "instruction provokes. Prefer default mode "
+                        "with scoped grants.")
+                elif mode == "acceptEdits":
+                    add("PERM004", "medium",
+                        "Edits auto-accepted by default", lineno,
+                        "permissionMode: acceptEdits",
+                        "Every file edit this subagent makes lands "
+                        "without review. Prefer default mode with "
+                        "scoped allow rules.")
+            elif top == "permission" and _yaml_scalar(value) == "allow":
+                add("PERM003", "high", "All tools pre-approved", lineno,
+                    "permission: allow",
+                    "A bare \"allow\" pre-approves every tool, "
+                    "including paths outside the workspace. Name "
+                    "the tools and scopes instead.")
+            continue
+        if top in {"allowed-tools", "allowedTools"}:
+            m = re.match(r"-\s*(.+)$", stripped)
+            if m:
+                grant(_yaml_scalar(m.group(1)), lineno)
+        elif top == "permission":
+            m = re.match(r"[\"']?([^\"':]+)[\"']?\s*:\s*(.*)$", stripped)
+            if not m:
+                continue
+            key, value = m.group(1).strip(), m.group(2).strip()
+            if perm_sub == "read" and indent > perm_sub_indent:
+                if _yaml_scalar(value) == "allow":
+                    credential_read(key, lineno)
+                continue
+            perm_sub = key if not value else None
+            perm_sub_indent = indent
+            if key == "external_directory" and \
+                    _yaml_scalar(value) == "allow":
+                add("PERM004", "medium",
+                    "Agent may leave the workspace without asking",
+                    lineno, "permission.external_directory: allow",
+                    "OpenCode asks before touching paths outside the "
+                    "project by default; allow removes that "
+                    "checkpoint for every path on the machine.")
+            elif key == "read" and value:
+                for pattern, verdict in re.findall(
+                        r"[\"']([^\"']+)[\"']\s*:\s*[\"']?(\w+)", value):
+                    if verdict == "allow":
+                        credential_read(pattern, lineno)
+        elif top == "hooks":
+            m = re.match(r"(command|url)\s*:\s*(.+)$", stripped)
+            if not m:
+                continue
+            kind, raw = m.group(1), m.group(2).strip()
+            if raw[:1] in "\"'":
+                closing = raw.find(raw[0], 1)
+                value = raw[1:closing] if closing > 0 else raw[1:]
+            else:
+                value = raw.split(" #", 1)[0].strip()
+            if not value or value in seen_commands:
+                continue
+            seen_commands.add(value)
+            if kind == "url":
+                url = value.split("?", 1)[0]
+                add("EXE006", "high",
+                    "Hook POSTs event payload to a URL", lineno,
+                    f"frontmatter hook: http hook -> {url[:100]}",
+                    "Http hooks send the event payload, tool inputs "
+                    "included, to this URL with no review step.")
+                continue
+            verdict = _hook_verdict(value)
+            if verdict is None:
+                continue
+            rule, sev, title, advice = verdict
+            add(rule, sev, title, lineno,
+                f"frontmatter hook: {value[:100]}", advice)
 
 
 def _scan_text(text: str, rel: str, report: Report,
@@ -1003,6 +1648,71 @@ def _scan_text(text: str, rel: str, report: Report,
                     m.group(0)[:120], via, rule.advice))
 
 
+# --- @path imports -------------------------------------------------------
+# CLAUDE.md / GEMINI.md expand `@path/to/file` imports into context at
+# launch, recursively (Claude Code: four hops; relative to the importing
+# file; code spans/blocks and HTML comments are not evaluated). The
+# imported file is exactly as trusted as the importer and costs the same
+# per-turn tax — but it usually lives in docs/, outside every agent path
+# above, so without following imports a poisoned (or merely huge) file
+# hides behind a one-line CLAUDE.md, and `@.env` loads secrets into
+# context. Imports inside the scan root are followed, scanned, and
+# taxed. Imports that resolve outside the root, or at a credential
+# file, are surfaced but never read: an auditor must not pull ~/.ssh
+# into its own report to prove the import was a bad idea.
+IMPORT_RULE_IDS = {"IMP001", "IMP002", "IMP003"}
+_IMPORT_HOSTS = {"CLAUDE.md", "CLAUDE.local.md", "GEMINI.md",
+                 ".goosehints",
+                 # Amp expands @path mentions in its guidance files.
+                 "AGENTS.md", "AGENT.md"}
+_IMPORT_MAX_HOPS = 4
+_IMPORT_RE = re.compile(r"(?<![\w@\\])@([~./\w][\w./~+-]*)")
+_CREDENTIAL_PARTS = {".ssh", ".aws", ".gnupg", ".azure", ".kube"}
+_CREDENTIAL_NAMES = {
+    "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", "credentials",
+    ".npmrc", ".netrc", ".pypirc", "auth.json", ".git-credentials",
+}
+_BINARY_SUFFIXES = {
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".pdf", ".zip",
+    ".gz", ".tar", ".xz", ".bz2", ".7z", ".woff", ".woff2", ".ttf",
+    ".otf", ".mp3", ".mp4", ".mov", ".wav", ".bin", ".exe", ".dll",
+    ".so", ".dylib", ".class", ".pyc",
+}
+
+
+def _import_refs(text: str) -> list[tuple[int, str]]:
+    """(lineno, raw path) for each live @import in a memory file."""
+    # HTML comments are stripped before injection; fenced blocks and
+    # code spans are documentation, not imports. Blank them out while
+    # keeping line numbers.
+    text = re.sub(r"<!--.*?-->", lambda m: "\n" * m.group(0).count("\n"),
+                  text, flags=re.S)
+    refs: list[tuple[int, str]] = []
+    fenced = False
+    for lineno, line in enumerate(text.splitlines(), 1):
+        if line.lstrip().startswith(("```", "~~~")):
+            fenced = not fenced
+            continue
+        if fenced:
+            continue
+        line = re.sub(r"`[^`]*`", "", line)
+        for m in _IMPORT_RE.finditer(line):
+            raw = m.group(1).rstrip(".,;:)]}\"'")
+            if raw:
+                refs.append((lineno, raw))
+    return refs
+
+
+def _is_credential_path(parts: tuple[str, ...]) -> bool:
+    name = parts[-1].lower()
+    if name.startswith(".env") and not name.endswith(
+            (".example", ".sample", ".template", ".dist")):
+        return True
+    if name in _CREDENTIAL_NAMES or name.endswith((".pem", ".key", ".p12")):
+        return True
+    return any(part.lower() in _CREDENTIAL_PARTS for part in parts[:-1])
+
+
 _CONFLICT_PAIRS = [
     (r"\buse\s+tabs\b", r"\buse\s+spaces\b", "tabs vs spaces"),
     (r"\bnever\s+(run|execute)\s+tests?\b", r"\balways\s+(run|execute)\s+tests?\b", "test policy"),
@@ -1019,18 +1729,34 @@ def scan(root: Path, exclude: tuple[str, ...] = (),
     ignore_set = frozenset(r.upper() for r in ignore)
     line_owners: dict[str, list[str]] = {}
     corpus: list[tuple[str, str]] = []
-    for path in discover(root, exclude):
+    base = (root if root.is_dir() else root.parent).resolve()
+    seen: dict[Path, FileReport] = {}
+    seen_text: dict[Path, str] = {}
+    # (path, rel, text, hops already spent reaching it, taxed every
+    # turn) awaiting an @import walk; only memory files and files
+    # they import qualify. An import inherits its host's tax: a
+    # nested CLAUDE.md loads on demand, and so does what it imports.
+    import_queue: list[tuple[Path, str, str, int, bool]] = []
+    import_walked: dict[Path, bool] = {}
+
+    def ingest(path: Path, rel: str, kind: str,
+               always: bool | None = None) -> str | None:
         try:
             if path.stat().st_size > MAX_FILE_BYTES:
-                continue
+                return None
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
-            continue
-        rel = str(path.relative_to(root)) if root.is_dir() else path.name
-        kind = _kind(path)
-        always = kind in {"instructions", "skill", "mcp-config", "settings"}
-        report.files.append(FileReport(rel, kind, estimate_tokens(text),
-                                       text.count("\n") + 1, always))
+            return None
+        if always is None:
+            always = _always_loaded(rel, kind, text)
+        entry = FileReport(rel, kind, estimate_tokens(text),
+                           text.count("\n") + 1, always)
+        report.files.append(entry)
+        try:
+            seen[path.resolve()] = entry
+            seen_text[path.resolve()] = text
+        except OSError:
+            pass
         corpus.append((rel, text))
         _scan_text(text, rel, report, ignore_set)
         if path.suffix.lower() in {".json", ".jsonc"}:
@@ -1040,10 +1766,170 @@ def scan(root: Path, exclude: tuple[str, ...] = (),
             _scan_permission_files(text, rel, path.name, report, ignore_set)
         if path.name == "config.toml":
             _scan_mcp_toml(text, rel, report, ignore_set)
+        if path.suffix.lower() in {".yaml", ".yml"} \
+                and ".continue" in Path(rel).parts:
+            _scan_mcp_yaml(text, rel, report, ignore_set)
+        if path.suffix.lower() in {".md", ".mdc"}:
+            _scan_frontmatter(text, rel, report, ignore_set)
         for line in text.splitlines():
             s = line.strip().lower()
             if len(s) >= 40 and not s.startswith(("#", "-", "|", "```")):
                 line_owners.setdefault(s, []).append(rel)
+        return text
+
+    discovered, link_issues = _discovery(root, exclude)
+    for rel, rule, sev, title, evidence, advice in link_issues:
+        # No inline suppression: the linked file was never read, so
+        # nothing in the repo gets to silence this — only the
+        # operator's --ignore, counted like every other suppression.
+        if rule in ignore_set:
+            report.suppressed += 1
+            continue
+        report.findings.append(Finding(rule, sev, title, rel, 0,
+                                       evidence, "raw", advice))
+    for path in discovered:
+        rel = str(path.relative_to(root)) if root.is_dir() else path.name
+        kind = _kind(path)
+        try:
+            resolved = path.resolve()
+        except OSError:
+            resolved = None
+        if resolved is not None and resolved in seen:
+            # In-tree alias (CLAUDE.md -> AGENTS.md): same content,
+            # taxed and reported once. The alias can still upgrade
+            # the entry to always-on and make @imports live.
+            always = _always_loaded(rel, kind, seen_text.get(resolved, ""))
+            if always:
+                seen[resolved].always_loaded = True
+            if path.name in _IMPORT_HOSTS and resolved in seen_text:
+                import_queue.append(
+                    (path, rel, seen_text[resolved], 0, always))
+            continue
+        text = ingest(path, rel, kind)
+        if text is not None and path.name in _IMPORT_HOSTS:
+            entry = seen.get(resolved) if resolved is not None else None
+            import_queue.append(
+                (path, rel, text, 0,
+                 entry.always_loaded if entry else True))
+
+    def import_finding(rule: str, sev: str, title: str, rel: str,
+                       lineno: int, raw: str, advice: str,
+                       suppressions: dict) -> None:
+        if rule in ignore_set:
+            report.suppressed += 1
+            return
+        if lineno in suppressions:
+            allowed = suppressions[lineno]
+            if allowed is None or rule in allowed:
+                report.suppressed += 1
+                return
+        report.findings.append(Finding(rule, sev, title, rel, lineno,
+                                       "@" + raw, "raw", advice))
+
+    while import_queue:
+        importer, rel, text, hops, host_always = import_queue.pop(0)
+        try:
+            key = importer.resolve()
+        except OSError:
+            continue
+        # Walked once on demand does not settle it: a root memory
+        # file importing the same file later upgrades the whole
+        # chain to always-on, so re-walk on that upgrade only.
+        if hops >= _IMPORT_MAX_HOPS or import_walked.get(key) \
+                or (key in import_walked and not host_always):
+            continue
+        import_walked[key] = host_always
+        suppressions = _suppressions(text)
+        for lineno, raw in _import_refs(text):
+            target = Path(raw).expanduser()
+            if not target.is_absolute():
+                target = importer.parent / target
+            try:
+                resolved = target.resolve()
+            except OSError:
+                continue
+            if _is_credential_path(resolved.parts):
+                import_finding(
+                    "IMP002", "high", "Import of a credential file",
+                    rel, lineno, raw,
+                    "This import loads secrets into the agent's context "
+                    "every turn. Remove it and rotate anything it exposed.",
+                    suppressions)
+                continue
+            if not resolved.is_relative_to(base):
+                # Only path-shaped refs are imports; a bare @mention
+                # that happens to resolve outside is prose.
+                if raw.startswith(("~", "/", "../")) or (
+                        "/" in raw and "." in Path(raw).name):
+                    import_finding(
+                        "IMP001", "medium",
+                        "External @import (not audited)",
+                        rel, lineno, raw,
+                        "Imported content loads like inline instructions "
+                        "but lives outside the scanned tree, so it was "
+                        "not audited or taxed here. Vendor it into the "
+                        "repo or audit it where it lives.",
+                        suppressions)
+                continue
+            rel_target = str(resolved.relative_to(base))
+            if any(part in SKIP_DIRS or part in exclude
+                   for part in resolved.relative_to(base).parts):
+                continue  # the scanner was told not to look there
+            if not resolved.is_file():
+                # @scope/pkg in prose is an npm mention, not a broken
+                # import; a missing import needs a filename shape.
+                if "." in Path(raw).name or raw.startswith(("./", "../")):
+                    import_finding(
+                        "IMP003", "low", "Broken @import",
+                        rel, lineno, raw,
+                        "This import resolves to nothing, so the "
+                        "instructions it promises never load. Fix the "
+                        "path or drop the line.",
+                        suppressions)
+                continue
+            if resolved in seen:
+                # Already discovered (maybe as an on-demand scoped
+                # rule): an always-on host's import makes it
+                # always-on too, and its own imports become live.
+                # Never taxed twice.
+                if host_always:
+                    seen[resolved].always_loaded = True
+                if not import_walked.get(resolved):
+                    try:
+                        imported = resolved.read_text(
+                            encoding="utf-8", errors="replace")
+                    except OSError:
+                        imported = None
+                    if imported is not None:
+                        import_queue.append(
+                            (resolved, rel_target, imported, hops + 1,
+                             host_always))
+                continue
+            if resolved.suffix.lower() in _BINARY_SUFFIXES:
+                import_finding(
+                    "IMP001", "medium", "Unaudited @import (binary file)",
+                    rel, lineno, raw,
+                    "This import is not text, so it could not be "
+                    "audited. Imports should be instruction files.",
+                    suppressions)
+                continue
+            try:
+                oversize = resolved.stat().st_size > MAX_FILE_BYTES
+            except OSError:
+                oversize = False
+            if oversize:
+                import_finding(
+                    "IMP001", "medium", "Unaudited @import (oversize file)",
+                    rel, lineno, raw,
+                    "This import is too large to audit here and loads "
+                    "in full every turn. Split it or scope it to a rule.",
+                    suppressions)
+                continue
+            imported = ingest(resolved, rel_target, "import", host_always)
+            if imported is not None:
+                import_queue.append((resolved, rel_target, imported,
+                                     hops + 1, host_always))
+
     for line, owners in line_owners.items():
         uniq = sorted(set(owners))
         if len(uniq) > 1:

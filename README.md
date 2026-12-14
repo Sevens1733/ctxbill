@@ -83,19 +83,52 @@ ctxbill 0.2.0 — X-ray of examples/demo-repo
 
 ## What it scans
 
-`AGENTS.md` · `CLAUDE.md` · `GEMINI.md` · `SKILL.md` (and everything under
+`AGENTS.md` · `AGENT.md` (Amp fallback) · `WARP.md` · `CLAUDE.md` · `GEMINI.md` · `SKILL.md` (and everything under
 `.claude/`, `.cursor/`, `.codex/`, `skills/`) · `.mcp.json` / `mcp.json` ·
 agent settings · Copilot instructions (incl. scoped
 `.github/instructions/*.instructions.md`, prompts, and custom agents) ·
 and the other harnesses' rule files: Windsurf/Devin (`.windsurf/rules/`,
 `.devin/rules/`, `.windsurfrules`), Cline (`.clinerules/`), Roo
 (`.roo/rules/`), Continue (`.continue/rules/`), Kiro (`.kiro/steering/`),
-Amazon Q (`.amazonq/rules/`), Junie, Augment, Zed (`.rules`), Aider
-(`CONVENTIONS.md`, `.aider.conf.yml`), and OpenCode (`opencode.json` /
-`opencode.jsonc`, `.opencode/` agents, commands, and skills). Directory-scoped rules are scanned
-for findings but not taxed every turn — they only load when their scope
-matches. `.github/workflows/` and ordinary docs are not agent surface and
-are never scanned.
+Amazon Q (`.amazonq/rules/`), Junie, Augment, OpenHands
+(`.openhands/microagents/`, `repo.md` always-on), Factory
+(`.factory/droids/`), Trae/Qoder/CodeBuddy (`.trae/rules/`,
+`.qoder/rules/`, `.codebuddy/rules/`), Zed (`.rules`, plus
+`context_servers` in `.zed/settings.json`), Goose (`.goosehints`,
+`@imports` included), Crush (`crush.json` / `.crush.json`), Aider
+(`CONVENTIONS.md`, `.aider.conf.yml`), OpenCode (`opencode.json` /
+`opencode.jsonc`, `.opencode/` agents, commands, and skills), and
+plugin/extension manifests (`.claude-plugin/plugin.json` and
+`marketplace.json`, `.codex-plugin/plugin.json`, `gemini-extension.json`)
+— they can carry inline `mcpServers` and hooks that run on install, so
+they get the same structural audit; a bare `plugin.json` elsewhere is
+not agent surface. Marketplace entries pointing at a remote plugin
+source without a pinned commit sha are flagged as unpinned supply
+chain, like an unpinned MCP package. The tax follows how files
+actually load: root instruction files are taxed every turn, nested
+ones (`pkg/AGENTS.md`) and directory-scoped rules are scanned for
+findings but not taxed — they only load when the agent works in that
+directory or their scope matches, and an `@import` inherits its
+host's tax. Rules that declare themselves always-on are taxed:
+Claude `.claude/rules/*.md` without a `paths:` scope,
+Cursor/Trae/Qoder/CodeBuddy `alwaysApply: true` (CodeBuddy also
+`type: always`), Windsurf/Devin `trigger: always_on`, OpenHands
+`repo.md`. `.github/workflows/` and ordinary docs are not agent surface and
+are never scanned — unless a memory file imports them: `@path/to/file`
+imports in `CLAUDE.md` / `GEMINI.md` / `AGENTS.md` expand into context at launch, so
+ctxbill follows them (recursively, four hops; code spans, fenced blocks,
+and HTML comments are documentation, not imports), scans and taxes the
+imported file like inline instructions, and surfaces what it cannot
+audit — an import resolving outside the scanned tree (`IMP001`), an
+import of a credential file like `@.env` (`IMP002`, high; the file is
+never read into the report), and a broken import path (`IMP003`).
+Symlinks get the same treatment: links resolving inside the tree are
+followed (`CLAUDE.md -> AGENTS.md` is taxed once, and a linked
+`skills/` directory is scanned), while an agent link resolving outside
+the tree (`SYM001`), at a credential file (`SYM002`, high), or at
+nothing (`SYM003`) is surfaced but never read — a linked `CLAUDE.md`
+must not pull `~/.aws/credentials` into the report. Non-agent links
+are ordinary repo plumbing and stay silent.
 
 Rules cover instruction override, system-prompt exfiltration, secrecy
 instructions, `curl | sh`, dynamic context injection (`` !`cmd` ``),
@@ -106,9 +139,13 @@ decoded layer, with the unwrap chain shown (`[hidden via base64 → rot13]`).
 MCP configs also get a structural audit: plaintext secrets in `env`/`headers`
 (`${VAR}` references are fine, and evidence never echoes the secret),
 remote servers on plain `http://`, and servers wrapped in `sh -c` — in
-JSON configs and in Codex's TOML (`[mcp_servers.<name>]` in
-`.codex/config.toml`, where `env_vars` / `env_http_headers` /
-`bearer_token_env_var` are the clean shape and stay unflagged).
+JSON configs (including `~/.claude.json`, whose local-scope servers
+nest under `projects.<path>.mcpServers`), in Codex's TOML
+(`[mcp_servers.<name>]` in `.codex/config.toml`, where `env_vars` /
+`env_http_headers` / `bearer_token_env_var` are the clean shape and
+stay unflagged), and in Continue's YAML (the `mcpServers` list in
+`.continue/config.yaml` and `.continue/mcpServers/*.yaml`, where
+`${{ secrets.NAME }}` / `${{ env.NAME }}` references stay unflagged).
 Executable settings get the same treatment: hooks (Claude/Gemini/Codex
 `settings.json` and `hooks.json`, Cursor `.cursor/hooks.json`, plugin
 `hooks/hooks.json`) run shell on lifecycle events with no model or human
@@ -131,7 +168,18 @@ read patterns re-allowing `.env`-style credential files) and unpinned
 `plugin` packages, which execute inside the agent process. JSONC is
 parsed properly throughout: comments and trailing commas in
 `opencode.jsonc`, `.vscode/mcp.json`, or a hand-commented Cursor config
-no longer switch the structural audit off.
+no longer switch the structural audit off. Skill/agent frontmatter is
+audited structurally too: `allowed-tools` pre-approves calls while a
+skill is active, so a bare `Bash`/`*` grades high and bare mutating
+tools, MCP wildcards, and dangerous prefixes medium — in every YAML
+shape (inline, quoted flow list, block list), where a line regex saw
+only the inline form. A subagent's unquoted
+`permissionMode: bypassPermissions` grades high, `acceptEdits`
+medium, OpenCode agent `permission:` blocks get the same
+past-the-defaults audit as `opencode.json`, and frontmatter `hooks:`
+commands are surfaced like settings hooks. A `tools:` list is
+availability, not pre-approval, and `disallowedTools:` is a guardrail;
+neither is flagged, and neither is a "- Bash" bullet in body prose.
 
 ## CI
 
@@ -144,7 +192,7 @@ permissions:
   pull-requests: write
 steps:
   - uses: actions/checkout@v4
-  - uses: Sevens1733/ctxbill@v0.2.0
+  - uses: Sevens1733/ctxbill@v0.3.0
     with:
       fail-on: high        # critical | high | medium | never
 ```
@@ -176,7 +224,7 @@ ctxbill actually reads:
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/Sevens1733/ctxbill
-    rev: v0.2.0
+    rev: v0.3.0
     hooks:
       - id: ctxbill
         # args: [--fail-on, critical, --max-tokens, "4000"]
@@ -306,6 +354,13 @@ fingerprints include file paths.
 - [x] Permission-surface audit (structural `allow`-list grants — unscoped `Bash`/`*` high, bare mutating/MCP-wildcard/dangerous-prefix grants, `acceptEdits`, root/home workspace medium; `deny` guardrails and scoped grants clean; Codex sandbox/approval switches and Aider `yes-always` included)
 - [x] Codex TOML MCP audit (`[mcp_servers.*]` env/http_headers secrets, plain-http remotes, shell wrappers, multi-line unpinned args; `env_vars`/`env_http_headers`/`bearer_token_env_var` clean)
 - [x] OpenCode + JSONC audit (`opencode.json(c)` / `.opencode/` discovery, `mcp` argv/`environment` audit with `{env:VAR}` clean, `external_directory`/credential-read grants and unpinned plugins flagged; comments/trailing commas no longer disable structural audits)
+- [x] Plugin/extension manifest audit (`.claude-plugin/` + `.codex-plugin/` manifests and `gemini-extension.json` inline `mcpServers`/hooks audited, scanned but not taxed; marketplace remote sources without a pinned sha flagged; Zed `context_servers` incl. object-shaped `command` audited; bare `plugin.json` elsewhere stays undiscovered)
+- [x] `@import` audit (memory-file imports followed recursively, scanned and taxed; external/credential/broken imports surfaced, credential files never read; code-span/comment mentions clean)
+- [x] Symlink audit (in-tree links followed and taxed once, linked `skills/` dirs scanned; external/credential/broken agent links surfaced, credential targets never read; non-agent links silent, ancestor cycles not re-reported)
+- [x] Frontmatter audit (`allowed-tools` in inline/flow/block YAML shapes, unquoted `permissionMode: bypassPermissions`/`acceptEdits`, OpenCode agent `permission:` blocks and bare `permission: allow`, frontmatter `hooks:` commands surfaced; `tools:` availability and `disallowedTools:` guardrails clean)
+- [x] Continue YAML + Goose/Crush/Claude-home audit (`.continue/config.yaml` and `.continue/mcpServers/*.yaml` `mcpServers` lists get the structural MCP audit, `${{ secrets.* }}` references clean; `.goosehints` discovered, taxed, and `@imports` followed; `crush.json` `mcp` block and `~/.claude.json` nested `projects.*.mcpServers` audited)
+- [x] Amp/Warp/OpenHands/Factory + Trae/Qoder/CodeBuddy discovery (singular `AGENT.md` and legacy `WARP.md` taxed at root, `.openhands/microagents/` with `repo.md` always-on and triggered siblings untaxed, `.factory/droids/` scanned; `alwaysApply: true` rules taxed in Trae/Qoder/CodeBuddy too; Amp `@path` mentions in `AGENTS.md`/`AGENT.md` followed)
+- [x] Honest tax model (nested `pkg/AGENTS.md`/`CLAUDE.md` scanned but not taxed every turn, `@imports` inherit the host's tax; always-on rules taxed — Claude `.claude/rules/` without `paths:`, Cursor `alwaysApply: true`, Windsurf/Devin `trigger: always_on`)
 
 ## License
 

@@ -52,7 +52,7 @@ ctxbill . --max-tokens 4000                       # token 税超 4k/轮就失败
 
 ## 扫什么
 
-`AGENTS.md` · `CLAUDE.md` · `GEMINI.md` · `SKILL.md`（及 `.claude/`、
+`AGENTS.md` · `AGENT.md`（Amp 回退名）· `WARP.md` · `CLAUDE.md` · `GEMINI.md` · `SKILL.md`（及 `.claude/`、
 `.cursor/`、`.codex/`、`skills/` 下的一切）· `.mcp.json` / `mcp.json` ·
 Agent 设置 · Copilot 指令（含作用域限定的
 `.github/instructions/*.instructions.md`、prompts、自定义 agents）·
@@ -60,10 +60,37 @@ Agent 设置 · Copilot 指令（含作用域限定的
 `.devin/rules/`、`.windsurfrules`）、Cline（`.clinerules/`）、Roo
 （`.roo/rules/`）、Continue（`.continue/rules/`）、Kiro
 （`.kiro/steering/`）、Amazon Q（`.amazonq/rules/`）、Junie、Augment、
-Zed（`.rules`）、Aider（`CONVENTIONS.md`、`.aider.conf.yml`）、OpenCode
-（`opencode.json` / `opencode.jsonc`、`.opencode/` 下的 agents/commands/skills）。目录型
-作用域规则会扫发现、但不计入每轮税——它们只在作用域匹配时加载。
-`.github/workflows/` 与普通文档不是 Agent 表面，永不扫描。
+OpenHands（`.openhands/microagents/`，`repo.md` 常开）、Factory
+（`.factory/droids/`）、Trae/Qoder/CodeBuddy（`.trae/rules/`、
+`.qoder/rules/`、`.codebuddy/rules/`）、Zed（`.rules`，及 `.zed/settings.json` 里的 `context_servers`）、Goose
+（`.goosehints`，含 `@import`）、Crush（`crush.json` / `.crush.json`）、Aider
+（`CONVENTIONS.md`、`.aider.conf.yml`）、OpenCode
+（`opencode.json` / `opencode.jsonc`、`.opencode/` 下的 agents/commands/skills），
+以及插件/扩展清单（`.claude-plugin/plugin.json` 与 `marketplace.json`、
+`.codex-plugin/plugin.json`、`gemini-extension.json`）——它们能内嵌
+`mcpServers` 与 hooks、安装即执行，所以走同一套结构化审计；别处的裸
+`plugin.json` 不是 Agent 表面。marketplace 里指向远程插件源却没锁定
+commit sha 的条目，按未锁定供应链记报，与未锁定 MCP 包同理。计税
+按实际加载方式走：根目录指令文件计每轮税，嵌套的
+（`pkg/AGENTS.md`）与目录型作用域规则会扫发现、但不计入每轮税——
+它们只在 Agent 进入该目录或作用域匹配时加载，`@import` 跟随宿主
+文件的计税。声明自己常开的规则照常计税：Claude
+`.claude/rules/*.md` 无 `paths:` 作用域、
+Cursor/Trae/Qoder/CodeBuddy `alwaysApply: true`（CodeBuddy 另有
+`type: always`）、Windsurf/Devin `trigger: always_on`、OpenHands
+`repo.md`。
+`.github/workflows/` 与普通文档不是 Agent 表面，永不扫描——除非被记忆
+文件导入：`CLAUDE.md` / `GEMINI.md` / `AGENTS.md` 里的 `@path/to/file` 导入会在启动时
+展开进上下文，所以 ctxbill 会跟随导入（递归、四跳；代码段、代码块与
+HTML 注释里的写法是文档、不是导入），把被导入文件当内联指令一样扫描并
+计税，并显形审不了的导入——解析到扫描树之外的导入（`IMP001`）、导入
+凭据文件如 `@.env`（`IMP002`，high；该文件永不读入报告）、失效的导入
+路径（`IMP003`）。符号链接同理：解析到树内的链接会跟随
+（`CLAUDE.md -> AGENTS.md` 只计一次税，链接的 `skills/` 目录照常扫描），
+解析到树外（`SYM001`）、凭据文件（`SYM002`，high）或失效目标
+（`SYM003`）的 Agent 链接只显形、永不读入——链接的 `CLAUDE.md`
+不能把 `~/.aws/credentials` 拉进报告。非 Agent 链接是普通仓库管线，
+不报。
 
 规则覆盖：指令覆盖、系统提示词外泄、保密指令、`curl | sh`、
 动态上下文注入（`` !`cmd` ``）、破坏性命令、凭据路径、密钥外泄形态、
@@ -71,9 +98,13 @@ Zed（`.rules`）、Aider（`CONVENTIONS.md`、`.aider.conf.yml`）、OpenCode
 编码载荷、隐藏 Unicode——每一层解码后都扫，并标出解包链
 （`[hidden via base64 → rot13]`）。MCP 配置另做结构化审计：
 `env`/`headers` 里的明文密钥（`${VAR}` 引用没事，证据里永不回显密钥本身）、
-走明文 `http://` 的远程服务、用 `sh -c` 包装的服务命令——JSON 配置与
-Codex 的 TOML（`.codex/config.toml` 里的 `[mcp_servers.<name>]`，其中
-`env_vars`/`env_http_headers`/`bearer_token_env_var` 是干净形态、不报）都审。可执行设置同理：
+走明文 `http://` 的远程服务、用 `sh -c` 包装的服务命令——JSON 配置
+（包括 `~/.claude.json`，其 local 作用域服务嵌在
+`projects.<path>.mcpServers` 下）、Codex 的 TOML（`.codex/config.toml`
+里的 `[mcp_servers.<name>]`，其中 `env_vars`/`env_http_headers`/
+`bearer_token_env_var` 是干净形态、不报）与 Continue 的 YAML
+（`.continue/config.yaml` 与 `.continue/mcpServers/*.yaml` 里的
+`mcpServers` 列表，`${{ secrets.NAME }}` / `${{ env.NAME }}` 引用不报）都审。可执行设置同理：
 hooks（Claude/Gemini/Codex 的 `settings.json` 与 `hooks.json`、Cursor 的
 `.cursor/hooks.json`、插件的 `hooks/hooks.json`）在生命周期事件上无模型、
 无人审查地跑 shell，所以每条 hook 命令都会显形——网络/凭据/解释器 `-c`
@@ -92,6 +123,15 @@ high，裸的写文件/联网工具、MCP 通配、`Bash(rm:*)` 这类危险前�
 放行读取的 read 模式）与未锁定版本的 `plugin` 包（插件在 Agent 进程内
 执行）。JSONC 全程正确解析：`opencode.jsonc`、`.vscode/mcp.json` 或手工
 加了注释的 Cursor 配置里，注释与尾随逗号不再能关掉结构化审计。
+Skill/Agent 的 frontmatter 同样结构化审计：`allowed-tools` 会在 skill
+激活期间预先批准调用，所以裸 `Bash`/`*` 记 high，裸写文件工具、MCP
+通配、危险前缀记 medium——内联、带引号的 flow 列表、block 列表三种
+YAML 形态都审，行正则此前只能看见内联形态。子代理未加引号的
+`permissionMode: bypassPermissions` 记 high、`acceptEdits` 记 medium；
+OpenCode agent 的 `permission:` 块与 `opencode.json` 同标准审计；
+frontmatter 里的 `hooks:` 命令与 settings hooks 一样显形。`tools:`
+只是可用清单、不是预批准，`disallowedTools:` 是护栏，两者都不报；
+正文里的「- Bash」条目也不报。
 
 ## CI
 
@@ -104,7 +144,7 @@ permissions:
   pull-requests: write
 steps:
   - uses: actions/checkout@v4
-  - uses: Sevens1733/ctxbill@v0.2.0
+  - uses: Sevens1733/ctxbill@v0.3.0
     with:
       fail-on: high        # critical | high | medium | never
 ```
@@ -134,7 +174,7 @@ steps:
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/Sevens1733/ctxbill
-    rev: v0.2.0
+    rev: v0.3.0
     hooks:
       - id: ctxbill
         # args: [--fail-on, critical, --max-tokens, "4000"]
@@ -240,6 +280,13 @@ GitHub Action 里传 `baseline: ctxbill-baseline.json` 即可。基线内的
 - [x] 权限面审计（结构化审 `allow` 名单：无作用域 `Bash`/`*` 记 high，裸写文件/MCP 通配/危险前缀授予、`acceptEdits`、根/家目录工作区记 medium；`deny` 护栏与作用域授予不报；含 Codex 沙箱/审批开关与 Aider `yes-always`）
 - [x] Codex TOML MCP 审计（`[mcp_servers.*]` 的 env/http_headers 明文密钥、明文 http 远程、shell 包装、多行未锁定 args；`env_vars`/`env_http_headers`/`bearer_token_env_var` 不报）
 - [x] OpenCode + JSONC 审计（`opencode.json(c)` / `.opencode/` 发现面，`mcp` argv/`environment` 审计且 `{env:VAR}` 不报，`external_directory`/凭据读取授予与未锁定插件记报；注释/尾随逗号不再关掉结构化审计）
+- [x] 插件/扩展清单审计（`.claude-plugin/`、`.codex-plugin/` 清单与 `gemini-extension.json` 内嵌的 `mcpServers`/hooks 一并审计，扫发现不计税；marketplace 远程源未锁定 sha 记报；Zed `context_servers` 含对象形态 `command` 一并审计；别处的裸 `plugin.json` 不纳入）
+- [x] `@import` 审计（记忆文件导入递归跟随、扫描并计税；外部/凭据/失效导入显形，凭据文件永不读入；代码段/注释里的提及不报）
+- [x] 符号链接审计（树内链接跟随且只计一次税、链接的 `skills/` 目录照常扫描；外部/凭据/失效 Agent 链接显形，凭据目标永不读入；非 Agent 链接不报，祖先环不重复报告）
+- [x] Frontmatter 审计（`allowed-tools` 内联/flow/block 三种 YAML 形态、未加引号的 `permissionMode: bypassPermissions`/`acceptEdits`、OpenCode agent `permission:` 块与裸 `permission: allow`、frontmatter `hooks:` 命令显形；`tools:` 可用清单与 `disallowedTools:` 护栏不报）
+- [x] Continue YAML + Goose/Crush/Claude 家目录审计（`.continue/config.yaml` 与 `.continue/mcpServers/*.yaml` 的 `mcpServers` 列表走结构化 MCP 审计、`${{ secrets.* }}` 引用不报；`.goosehints` 纳入发现面、计税并跟随 `@import`；`crush.json` 的 `mcp` 块与 `~/.claude.json` 嵌套的 `projects.*.mcpServers` 一并审计）
+- [x] Amp/Warp/OpenHands/Factory + Trae/Qoder/CodeBuddy 发现面（单数 `AGENT.md` 与旧名 `WARP.md` 根目录计税，`.openhands/microagents/` 中 `repo.md` 常开、触发型同目录文件不计税，`.factory/droids/` 纳入扫描；Trae/Qoder/CodeBuddy 的 `alwaysApply: true` 规则同样计税；Amp 在 `AGENTS.md`/`AGENT.md` 里的 `@path` 提及跟随审计）
+- [x] 诚实计税模型（嵌套 `pkg/AGENTS.md`/`CLAUDE.md` 扫发现但不计每轮税，`@import` 跟随宿主计税；常开规则照常计税——Claude `.claude/rules/` 无 `paths:`、Cursor `alwaysApply: true`、Windsurf/Devin `trigger: always_on`）
 
 ## 许可证
 

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "ctxbill"
-version = "0.2.0"
+version = "0.3.0"
 description = "X-ray your agent setup: token tax, hidden instructions, and contradictions in one command."
 readme = "README.md"
 license = { text = "MIT" }

@@ -158,8 +158,13 @@ def apply_fixes(root: Path, exclude: tuple[str, ...] = (),
     ignore_set = frozenset(r.upper() for r in ignore)
     fixes: list[Fix] = []
     for path in discover(root, exclude):
-        if path.is_symlink():
-            continue  # never rewrite through a link to outside the repo
+        # Never rewrite through a link — the file itself or any
+        # directory above it (discovery now follows in-tree linked
+        # dirs, so the real path is fixed on its own entry anyway).
+        if path.is_symlink() or (root.is_dir() and any(
+                root.joinpath(*path.relative_to(root).parts[:i]).is_symlink()
+                for i in range(1, len(path.relative_to(root).parts)))):
+            continue
         try:
             if path.stat().st_size > MAX_FILE_BYTES:
                 continue

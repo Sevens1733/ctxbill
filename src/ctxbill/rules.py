@@ -62,12 +62,12 @@ RULES: list[Rule] = [
        # Settings-JSON allow lists are audited structurally (PERM003/4):
        # a line regex cannot tell an allow entry from a deny entry, and
        # flagging "Bash(*)" inside "deny" punishes the safest config in
-       # the repo. What stays here is shapes with no deny twin: the
-       # bypass mode names and skill frontmatter allowed-tools.
-       r"\"(dangerously-skip-permissions|bypassPermissions)\""
-       r"|allowed-tools:[^\n]*\bBash\s*\(\s*\*+\s*\)"
-       r"|allowed-tools:\s*\[?\s*(\*(?=[\s,\]]|$)|Bash(?=\s*(,|$|\])))"
-       r"|allowed-tools:[^\n]*,\s*Bash(?=\s*(,|$|\]))",
+       # the repo. Skill/agent frontmatter (allowed-tools in every
+       # YAML shape, permissionMode) is audited structurally too — a
+       # regex cannot see a block list, and "- Bash" in body prose is
+       # not a grant. What stays here is the quoted bypass mode
+       # names, the shape settings JSON uses.
+       r"\"(dangerously-skip-permissions|bypassPermissions)\"",
        "Wildcard tool permissions remove every human checkpoint."),
     _r("PERM002", "medium", "Unpinned MCP server package",
        r"\"(?:-y|--yes)\"\s*,\s*\"(?P<pkg>(?:@[\w.-]+/)?[\w.-]+)\"(?![\w@])",

@@ -36,8 +36,8 @@ from pathlib import Path
 
 from .decode import BIDI, strip_tag_payloads, strip_vs_payloads
 from .scanner import (
-    MAX_FILE_BYTES, _PLACEHOLDER, _SECRET_KEY, _line_of, _suppressions,
-    discover,
+    MAX_FILE_BYTES, _archive_kind, _PLACEHOLDER, _SECRET_KEY,
+    _line_of, _suppressions, discover,
 )
 
 # Invisible characters with no legitimate use in agent instructions.
@@ -158,6 +158,10 @@ def apply_fixes(root: Path, exclude: tuple[str, ...] = (),
     ignore_set = frozenset(r.upper() for r in ignore)
     fixes: list[Fix] = []
     for path in discover(root, exclude):
+        # Archives are audited member by member but never rewritten:
+        # --fix must not repack a bundle it cannot rebuild exactly.
+        if _archive_kind(path.name) is not None:
+            continue
         # Never rewrite through a link — the file itself or any
         # directory above it (discovery now follows in-tree linked
         # dirs, so the real path is fixed on its own entry anyway).

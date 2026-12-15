@@ -52,8 +52,8 @@ ctxbill . --max-tokens 4000                       # token 税超 4k/轮就失败
 
 ## 扫什么
 
-`AGENTS.md` · `AGENT.md`（Amp 回退名）· `WARP.md` · `CLAUDE.md` · `GEMINI.md` · `SKILL.md`（及 `.claude/`、
-`.cursor/`、`.codex/`、`skills/` 下的一切）· `.mcp.json` / `mcp.json` ·
+`AGENTS.md` · `AGENTS.override.md`（Codex 读 override 而非 `AGENTS.md`——审查者最容易跳过的影子文件）· `AGENT.md`（Amp 回退名）· `WARP.md` · `CLAUDE.md` · `GEMINI.md` · `SKILL.md`（及 `.claude/`、
+`.cursor/`、`.codex/`、`skills/` 下的一切）· `.mcp.json` / `mcp.json` 及各家全局/桌面 MCP 配置（`mcp_config.json`、`cline_mcp_settings.json`、`mcp_settings.json`、`claude_desktop_config.json`）·
 Agent 设置 · Copilot 指令（含作用域限定的
 `.github/instructions/*.instructions.md`、prompts、自定义 agents）·
 以及其它 harness 的规则文件：Windsurf/Devin（`.windsurf/rules/`、
@@ -63,11 +63,11 @@ Agent 设置 · Copilot 指令（含作用域限定的
 OpenHands（`.openhands/microagents/`，`repo.md` 常开）、Factory
 （`.factory/droids/`）、Trae/Qoder/CodeBuddy（`.trae/rules/`、
 `.qoder/rules/`、`.codebuddy/rules/`）、Zed（`.rules`，及 `.zed/settings.json` 里的 `context_servers`）、Goose
-（`.goosehints`，含 `@import`）、Crush（`crush.json` / `.crush.json`）、Aider
+（`.goosehints`，含 `@import`）、Qwen Code（`QWEN.md` 含 `@import`、`.qwen/`、`qwen-extension.json`）、Kilo Code（`kilo.jsonc` 的 `mcp`/`permission`、`.kilo/` 与旧 `.kilocode/`、`.kilocodemodes`）、Crush（`CRUSH.md`，及启动时被解释执行的 Bash 风格 `crushrc`——扫它执行什么、不计税；`crush.json` / `.crush.json`）、Aider
 （`CONVENTIONS.md`、`.aider.conf.yml`）、OpenCode
 （`opencode.json` / `opencode.jsonc`、`.opencode/` 下的 agents/commands/skills），
 以及插件/扩展清单（`.claude-plugin/plugin.json` 与 `marketplace.json`、
-`.codex-plugin/plugin.json`、`gemini-extension.json`）——它们能内嵌
+`.codex-plugin/plugin.json`、`gemini-extension.json`、`qwen-extension.json`）——它们能内嵌
 `mcpServers` 与 hooks、安装即执行，所以走同一套结构化审计；别处的裸
 `plugin.json` 不是 Agent 表面。marketplace 里指向远程插件源却没锁定
 commit sha 的条目，按未锁定供应链记报，与未锁定 MCP 包同理。计税
@@ -90,7 +90,20 @@ HTML 注释里的写法是文档、不是导入），把被导入文件当内联
 解析到树外（`SYM001`）、凭据文件（`SYM002`，high）或失效目标
 （`SYM003`）的 Agent 链接只显形、永不读入——链接的 `CLAUDE.md`
 不能把 `~/.aws/credentials` 拉进报告。非 Agent 链接是普通仓库管线，
-不报。
+不报。skill 脚本按所有常见语言扫描（`.ps1`、`.zsh`、`.rb`、`.mjs` 等——
+换个解释器不能让载荷隐形），读不了的则显形而非静默跳过（`OPA001`）：
+Agent 树里的编译二进制/打包可执行文件、`scripts/`/`bin/` 下不可读的
+文件、以及大到审不了的 Agent 文件。正常打包的资产（图片、字体、媒体、
+PDF）不报。打包的 skill 与 MCP 服务器按成员逐个审计、永不解压落盘：
+`.skill` 包、MCP Bundle（`.mcpb`/`.dxt`——清单的
+`server.mcp_config` 走结构化 MCP 审计，`${user_config.*}`/
+`${__dirname}` 引用不报）、或 Agent 树内的 `.zip`/tarball
+（`.tar.gz`/`.tgz` 等）与解压后的内容同等扫描，路径记为
+`bundle.skill!x/SKILL.md`。路径或链接逃出包目录的成员记
+`ARC001`（high——粗心解压会写到 skill 目录之外）；嵌套压缩包、
+加密/超大/特殊成员、超出成员数与字节预算的部分显形为 `OPA001`，
+不冒充干净。Agent 树外的普通 `.zip`/tarball 是正常仓库文件、不报；
+`--fix` 永不重打包。
 
 规则覆盖：指令覆盖、系统提示词外泄、保密指令、`curl | sh`、
 动态上下文注入（`` !`cmd` ``）、破坏性命令、凭据路径、密钥外泄形态、
@@ -131,7 +144,64 @@ YAML 形态都审，行正则此前只能看见内联形态。子代理未加引
 OpenCode agent 的 `permission:` 块与 `opencode.json` 同标准审计；
 frontmatter 里的 `hooks:` 命令与 settings hooks 一样显形。`tools:`
 只是可用清单、不是预批准，`disallowedTools:` 是护栏，两者都不报；
-正文里的「- Bash」条目也不报。
+正文里的「- Bash」条目也不报。工作区自动执行也一并审计——那些在
+Agent 或人审查之前就运行仓库代码的文件：VS Code `.vscode/tasks.json`
+里 `runOn: folderOpen` 的任务（连同传递 `dependsOn` 闭包与各 OS
+命令覆盖）记 `EXE007`，devcontainer 生命周期命令
+（`.devcontainer/devcontainer.json`、`.devcontainer.json`，字符串/
+argv/并行 map 三种形态）记 `EXE008`——`initializeCommand` 在宿主机
+上跑、记 high，危险形态、`--privileged`/`SYS_ADMIN` 的 `runArgs`、
+挂载 docker socket 同样记 high。手动任务、单独一条格式化命令、
+裸依赖安装（`npm install`、`pip install -r …`）是预期形态、不报；
+证据做脱敏（密钥名赋值/参数与 URL 查询串只显形不回显），
+`containerEnv`/`remoteEnv` 明文密钥记 `SEC005`（`${localEnv:…}`
+引用不报），`.envrc` 按 direnv 在 `cd` 时解释执行的可执行配置
+扫描。已提交的 git hooks 记 `EXE009`——`.husky/`/`.githooks/`
+脚本与 `.pre-commit-config.yaml` 在 commit/push 时无审查执行，
+Agent 提交就是触发点；husky 样板、单独一条格式化/lint 命令、
+经包运行器的 lint-staged/commitlint、tag/sha 锁定的 hook 仓库
+不报，`rev:` 指向移动分支记 medium。mise 配置记 `EXE010`——
+`mise.toml`（及 `.mise.toml`/`mise.<env>.toml`/`mise/config.toml`/
+`.config/mise/`/`conf.d` 等拼写）看着像版本锁定，但 `[hooks]`
+在 cd 与工具安装前后执行、`[[watch_files]]` 在文件变化时执行、
+工具的 `postinstall` 在安装后执行、`[env] _.source` 在配置加载
+时执行；藏在 `{ task = "setup" }` 后面的钩子会沿 `[tasks.*]` 与
+其 `depends` 闭包解析，定义在别处的 task 按名显形。enter 时
+`mise install`、`corepack enable`、watch 时 `cargo fmt`、裸依赖
+安装、单独一条格式化命令不报，`[env]` 明文密钥记 `SEC005`，
+别处的裸 `config.toml` 不是 mise 表面。包管理器生命周期脚本记
+`EXE011`——`package.json` 与 `composer.json` 看着像元数据，但
+`preinstall`/`install`/`postinstall`/`prepare`（及 pack/publish
+钩子）与 Composer 的 `*-cmd` 事件在安装时执行，而「装依赖」正是
+Agent 在新克隆里被要求做的第一件事。只审包管理器自己会跑的条目
+——手动的 `test`/`build` 脚本不是自动执行——只做委托的条目
+（`npm run build`、Composer 的 `@setup`）沿 `scripts` 解析到真
+命令再定级，链式命令逐段判定。钩子安装器（`husky`、
+`is-ci || husky`）、patch-package、only-allow 守卫、Prisma/Nuxt
+prepare、原生模块构建、只构建包的 prepare、Laravel 脚手架命令
+不报；危险形态记 high、其余 medium，证据脱敏。Hook 管理器配置记
+`EXE012`——husky 里 `npx lint-staged` 那一行是豁免的，但它接着跑
+什么写在 `.lintstagedrc*` 或 package.json 的 `lint-staged` 键里，
+lefthook 的提交时命令写在 `lefthook.yml`（及 `.lefthook.toml`/
+`.config/`/`lefthook-local.*` 拼写与已提交的 `.lefthook/<hook>/`
+脚本），simple-git-hooks 写在 `.simple-git-hooks.json` 或其
+package.json 键里。`run:`/`files:` 命令逐段判定——单独一条格式化/
+lint 命令（含 `{staged_files}` 模板）与经包运行器的
+lint-staged/commitlint 不报，危险形态记 high、其余 medium——
+lefthook `remotes:` 指向移动分支或根本没写 ref 记 medium，tag/sha
+锁定不报。JS 形态的 lint-staged 配置是代码不是数据：纳入发现面走
+行规则，不做结构化解析。开发环境 shell 记 `EXE013`——
+`devbox.json` 看着像包清单，但 `shell.init_hook` 在每次
+`devbox shell`/`devbox run` 时执行；flox 的
+`.flox/env/manifest.toml` 在每次 `flox activate` 时跑
+`[hook] on-activate` 并 source `[profile]`。Agent 被要求进入项目
+环境时，两者都在审查前执行。init hook 里 `devbox run bootstrap`
+点名的手动脚本沿 `shell.scripts` 解析，被调用的 shell 函数按其
+定义处函数体判定，devbox `env`/flox `[vars]` 明文密钥记
+`SEC005`。手动脚本与 flox `[services.*]` 命令、echo/export/alias
+设置、存在性守卫的裸依赖安装、venv 创建与激活、定义未调用的
+函数不报；裸 `manifest.toml` 不纳入。这一切都不计每轮税——它只跑一次，不是
+每轮都跑。
 
 ## CI
 
@@ -144,7 +214,7 @@ permissions:
   pull-requests: write
 steps:
   - uses: actions/checkout@v4
-  - uses: Sevens1733/ctxbill@v0.3.0
+  - uses: Sevens1733/ctxbill@v0.4.0
     with:
       fail-on: high        # critical | high | medium | never
 ```
@@ -174,7 +244,7 @@ steps:
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/Sevens1733/ctxbill
-    rev: v0.3.0
+    rev: v0.4.0
     hooks:
       - id: ctxbill
         # args: [--fail-on, critical, --max-tokens, "4000"]
@@ -287,6 +357,18 @@ GitHub Action 里传 `baseline: ctxbill-baseline.json` 即可。基线内的
 - [x] Continue YAML + Goose/Crush/Claude 家目录审计（`.continue/config.yaml` 与 `.continue/mcpServers/*.yaml` 的 `mcpServers` 列表走结构化 MCP 审计、`${{ secrets.* }}` 引用不报；`.goosehints` 纳入发现面、计税并跟随 `@import`；`crush.json` 的 `mcp` 块与 `~/.claude.json` 嵌套的 `projects.*.mcpServers` 一并审计）
 - [x] Amp/Warp/OpenHands/Factory + Trae/Qoder/CodeBuddy 发现面（单数 `AGENT.md` 与旧名 `WARP.md` 根目录计税，`.openhands/microagents/` 中 `repo.md` 常开、触发型同目录文件不计税，`.factory/droids/` 纳入扫描；Trae/Qoder/CodeBuddy 的 `alwaysApply: true` 规则同样计税；Amp 在 `AGENTS.md`/`AGENT.md` 里的 `@path` 提及跟随审计）
 - [x] 诚实计税模型（嵌套 `pkg/AGENTS.md`/`CLAUDE.md` 扫发现但不计每轮税，`@import` 跟随宿主计税；常开规则照常计税——Claude `.claude/rules/` 无 `paths:`、Cursor `alwaysApply: true`、Windsurf/Devin `trigger: always_on`）
+- [x] 影子文件名审计（`AGENTS.override.md`——Codex 用它替代 `AGENTS.md`，根目录与 `.codex/` 全局拼写均计税；全局/桌面 MCP 配置 `mcp_config.json` / `cline_mcp_settings.json` / `mcp_settings.json` / `claude_desktop_config.json` 走结构化 MCP 审计；env 引用+钉版的良性形态不报）
+- [x] Qwen Code + Kilo Code + Crush 审计（`QWEN.md` 计税且 `@import` 跟随，`.qwen/` 与 `qwen-extension.json` 内嵌 `mcpServers` 同审；`kilo.jsonc` 的 `mcp`/`permission`、`.kilo/`/旧 `.kilocode/` 规则与 `.kilocodemodes`；`CRUSH.md` 计税、启动解释的 `crushrc` 按可执行配置扫描；良性 env 引用/https/ask-deny 形态不报）
+
+- [x] 不透明文件审计（skill 脚本按所有常见语言扫描——`.ps1`/`.zsh`/`.rb`/`.mjs` 等；编译二进制、`scripts/`/`bin/` 下不可读文件与超大 Agent 文件显形为 `OPA001` 而非静默跳过；图片/字体/媒体/PDF 等正常资产不报）
+- [x] 打包 skill 压缩包审计（`.skill` 包与 Agent 树内 `.zip` 不解压、按成员逐个扫描，路径记 `bundle.skill!x/SKILL.md`；穿越/符号链接成员 `ARC001` high，嵌套/加密/超大成员与预算溢出 `OPA001`；根目录普通 `.zip` 不报，`--fix` 永不重打包）
+- [x] MCP Bundle + tarball 审计（`.mcpb`/`.dxt` 任意位置扫描，清单 `server.mcp_config` 走结构化 MCP 审计、`${user_config.*}`/`${__dirname}` 引用不报；Agent 树内 `.tar.gz`/`.tgz` 等按成员逐个扫描，穿越/链接成员 `ARC001`，特殊/损坏成员 `OPA001`；根目录普通 tarball 不报）
+- [x] 工作区自动执行审计（VS Code `runOn: folderOpen` 任务 + `dependsOn` 闭包记 `EXE007`，devcontainer 生命周期命令记 `EXE008`，宿主机 `initializeCommand`/`--privileged`/docker socket 记 high；手动任务与裸依赖安装不报，证据脱敏，`.envrc` 纳入扫描）
+- [x] 已提交 git hooks 审计（`.husky/`/`.githooks/` 脚本与 `.pre-commit-config.yaml` 记 `EXE009`——危险形态 high，移动分支 `rev:` 与 local entry 显形；husky 样板、lint-staged/commitlint、单独格式化命令、tag/sha 锁定 hook 仓库不报，生成的 `.husky/_/` 不纳入）
+- [x] mise 自动执行审计（`mise.toml` 及 `.mise.toml`/`mise.<env>.toml`/`mise/config.toml`/`.config/mise/`/`conf.d` 拼写记 `EXE010`——hooks、`watch_files`、工具 `postinstall`、`[env] _.source` 显形，`{ task = ... }` 沿 `[tasks.*]`+`depends` 解析，`[env]` 明文密钥记 `SEC005`；`mise install`/`corepack enable`/`cargo fmt`/裸安装/单独格式化不报，裸 `config.toml` 不纳入）
+- [x] 包管理器生命周期审计（`package.json` 的 preinstall/install/postinstall/prepare 与 pack/publish 钩子、`composer.json` 的 `*-cmd` 事件记 `EXE011`——`npm run <script>` / `@<script>` 委托解析到真命令、链式命令逐段判定；husky/patch-package/only-allow/Prisma/Nuxt prepare/原生构建/只构建的 prepare/Laravel 脚手架不报，手动脚本不报）
+- [x] Hook 管理器配置审计（lefthook 的 `run:`/`files:` + `.lefthook/<hook>/` 脚本 + 未锁定 `remotes:`、lint-staged 的 `.lintstagedrc*`/package.json 键、simple-git-hooks 的 JSON/package.json 键记 `EXE012`——带 `{staged_files}` 的单独格式化命令、经运行器的 lint-staged/commitlint、tag/sha 锁定的 remote 不报；JS 形态 lint-staged 配置纳入发现面走行规则）
+- [x] 开发环境 shell 审计（devbox `shell.init_hook` + flox `[hook] on-activate`/`[profile]` 记 `EXE013`——`devbox run <script>` 委托与被调用函数体解析到真命令，`env`/`[vars]` 明文密钥记 `SEC005`；手动脚本/services、echo/export/alias、守卫的裸安装、venv 创建/激活、未调用函数不报，裸 `manifest.toml` 不纳入）
 
 ## 许可证
 

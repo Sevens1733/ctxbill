@@ -55,7 +55,7 @@ ctxbill . --max-tokens 4000                       # fail if the tax exceeds 4k/t
 Real output on the bundled demo repo (a skill with a base64-hidden injection):
 
 ```text
-ctxbill 0.2.0 — X-ray of examples/demo-repo
+ctxbill 0.4.0 — X-ray of examples/demo-repo
 
   Grade D  (52/100)    Token tax ≈ 242 tokens/turn across 4 agent files
 
@@ -83,8 +83,8 @@ ctxbill 0.2.0 — X-ray of examples/demo-repo
 
 ## What it scans
 
-`AGENTS.md` · `AGENT.md` (Amp fallback) · `WARP.md` · `CLAUDE.md` · `GEMINI.md` · `SKILL.md` (and everything under
-`.claude/`, `.cursor/`, `.codex/`, `skills/`) · `.mcp.json` / `mcp.json` ·
+`AGENTS.md` · `AGENTS.override.md` (Codex reads the override *instead of* `AGENTS.md` — the shadow file a reviewer skips) · `AGENT.md` (Amp fallback) · `WARP.md` · `CLAUDE.md` · `GEMINI.md` · `SKILL.md` (and everything under
+`.claude/`, `.cursor/`, `.codex/`, `skills/`) · `.mcp.json` / `mcp.json` and the global/desktop MCP configs under their own names (`mcp_config.json`, `cline_mcp_settings.json`, `mcp_settings.json`, `claude_desktop_config.json`) ·
 agent settings · Copilot instructions (incl. scoped
 `.github/instructions/*.instructions.md`, prompts, and custom agents) ·
 and the other harnesses' rule files: Windsurf/Devin (`.windsurf/rules/`,
@@ -93,13 +93,13 @@ and the other harnesses' rule files: Windsurf/Devin (`.windsurf/rules/`,
 Amazon Q (`.amazonq/rules/`), Junie, Augment, OpenHands
 (`.openhands/microagents/`, `repo.md` always-on), Factory
 (`.factory/droids/`), Trae/Qoder/CodeBuddy (`.trae/rules/`,
-`.qoder/rules/`, `.codebuddy/rules/`), Zed (`.rules`, plus
+`.qoder/rules/`, `.codebuddy/rules/`), Qwen Code (`QWEN.md` with `@imports`, `.qwen/`, `qwen-extension.json`), Kilo Code (`kilo.jsonc` `mcp`/`permission`, `.kilo/`, legacy `.kilocode/`, `.kilocodemodes`), Crush (`CRUSH.md`, Bash-style `crushrc` interpreted at startup — scanned, not taxed), Zed (`.rules`, plus
 `context_servers` in `.zed/settings.json`), Goose (`.goosehints`,
 `@imports` included), Crush (`crush.json` / `.crush.json`), Aider
 (`CONVENTIONS.md`, `.aider.conf.yml`), OpenCode (`opencode.json` /
 `opencode.jsonc`, `.opencode/` agents, commands, and skills), and
 plugin/extension manifests (`.claude-plugin/plugin.json` and
-`marketplace.json`, `.codex-plugin/plugin.json`, `gemini-extension.json`)
+`marketplace.json`, `.codex-plugin/plugin.json`, `gemini-extension.json`, `qwen-extension.json`)
 — they can carry inline `mcpServers` and hooks that run on install, so
 they get the same structural audit; a bare `plugin.json` elsewhere is
 not agent surface. Marketplace entries pointing at a remote plugin
@@ -128,7 +128,25 @@ followed (`CLAUDE.md -> AGENTS.md` is taxed once, and a linked
 the tree (`SYM001`), at a credential file (`SYM002`, high), or at
 nothing (`SYM003`) is surfaced but never read — a linked `CLAUDE.md`
 must not pull `~/.aws/credentials` into the report. Non-agent links
-are ordinary repo plumbing and stay silent.
+are ordinary repo plumbing and stay silent. Skill scripts are scanned
+in every common language (`.ps1`, `.zsh`, `.rb`, `.mjs`, … — a payload
+does not become invisible by changing interpreter), and what ctxbill
+cannot read is surfaced instead of silently skipped (`OPA001`): a
+compiled binary or packaged executable in the agent tree, an unreadable
+file under `scripts/`/`bin/`, or an agent file too large to audit.
+Benign bundled assets (images, fonts, media, PDFs) stay silent.
+Packaged skills and MCP servers are audited member by member, never
+extracted: a `.skill` bundle, an MCP Bundle (`.mcpb`/`.dxt` — its
+manifest's `server.mcp_config` gets the structural MCP audit, with
+`${user_config.*}`/`${__dirname}` substitutions clean), or a `.zip`/
+tarball (`.tar.gz`/`.tgz`/…) inside an agent tree gets the same scan
+as its extracted contents, reported as `bundle.skill!x/SKILL.md`.
+Members whose path or link escapes the package are `ARC001`
+(high — a naive installer writes outside the skill dir); nested
+archives, encrypted/oversize/special members, and anything past the
+member/byte budgets surface as `OPA001` instead of scanning clean.
+A plain `.zip`/tarball outside an agent tree is ordinary repo
+plumbing and stays silent, and `--fix` never repacks a bundle.
 
 Rules cover instruction override, system-prompt exfiltration, secrecy
 instructions, `curl | sh`, dynamic context injection (`` !`cmd` ``),
@@ -180,6 +198,79 @@ past-the-defaults audit as `opencode.json`, and frontmatter `hooks:`
 commands are surfaced like settings hooks. A `tools:` list is
 availability, not pre-approval, and `disallowedTools:` is a guardrail;
 neither is flagged, and neither is a "- Bash" bullet in body prose.
+Workspace auto-execution is audited too — the files that run repo code
+before any agent or human reviews it: VS Code `.vscode/tasks.json`
+tasks with `runOn: folderOpen` (plus their transitive `dependsOn`
+closure and per-OS command overrides) surface as `EXE007`, and
+devcontainer lifecycle commands (`.devcontainer/devcontainer.json`,
+`.devcontainer.json`; string, argv, and parallel-map shapes) as
+`EXE008` — `initializeCommand` grades high because it runs on the
+host, as do dangerous shapes, `--privileged`/`SYS_ADMIN` `runArgs`,
+and a mounted docker socket. Manual tasks, a lone formatter, and a
+bare dependency install (`npm install`, `pip install -r …`) are the
+intended shapes and stay clean; evidence is redacted (secret-named
+assignments/flags and URL query strings are masked, never quoted),
+plaintext secrets in `containerEnv`/`remoteEnv` grade `SEC005`
+(`${localEnv:…}` references clean), and `.envrc` is scanned as the
+executable config direnv interprets on `cd`. Committed git hooks
+surface as `EXE009` — `.husky/`/`.githooks/` scripts and
+`.pre-commit-config.yaml` run on commit/push with no review step,
+and an agent committing is the trigger; husky boilerplate, a lone
+formatter/linter, lint-staged/commitlint via a package runner, and
+a tag/sha-pinned hook repo stay clean, while a `rev:` naming a
+moving branch grades medium. mise config surfaces as `EXE010` —
+`mise.toml` (and its `.mise.toml` / `mise.<env>.toml` /
+`mise/config.toml` / `.config/mise/` / `conf.d` spellings) reads
+like a version pin, but `[hooks]` run on cd and around tool
+installs, `[[watch_files]]` on file change, a tool's `postinstall`
+after it installs, and `[env] _.source` when the config loads; a
+hook hiding behind `{ task = "setup" }` is resolved through
+`[tasks.*]` and its `depends` closure, and a task defined
+elsewhere surfaces by name. `mise install` on enter, `corepack
+enable`, `cargo fmt` on watch, a bare dependency install, and a
+lone formatter stay clean, plaintext `[env]` secrets grade
+`SEC005`, and a bare `config.toml` elsewhere is not mise surface.
+Package-manager lifecycle scripts surface as `EXE011` —
+`package.json` and `composer.json` read as metadata, but
+`preinstall`/`install`/`postinstall`/`prepare` (and the pack/publish
+hooks) and Composer's `*-cmd` events execute on install, and
+"install the dependencies" is the first thing an agent is told to
+do in a fresh clone. Only the entries the manager runs by itself
+are audited — a manual `test`/`build` script is not auto-execution
+— and a lifecycle entry that merely delegates (`npm run build`,
+Composer's `@setup`) is resolved through `scripts` so the verdict
+grades what actually runs, chained commands judged segment by
+segment. Hook installers (`husky`, `is-ci || husky`), patch-package,
+the only-allow guard, Prisma/Nuxt prepare, native-module builds, a
+prepare that only builds the package, and Laravel's skeleton
+commands stay clean; dangerous shapes grade high, the rest medium,
+evidence redacted. Hook-manager configs surface as `EXE012` — the
+`npx lint-staged` husky line is exempt, but what it then runs lives
+in `.lintstagedrc*` or the package.json `lint-staged` key, lefthook
+keeps its commit-time commands in `lefthook.yml` (and its
+`.lefthook.toml`/`.config/`/`lefthook-local.*` spellings, plus
+committed `.lefthook/<hook>/` scripts), and simple-git-hooks in
+`.simple-git-hooks.json` or its package.json key. `run:`/`files:`
+commands are judged segment by segment — a lone formatter/linter
+(`{staged_files}` template included) and lint-staged/commitlint via
+a runner stay clean, dangerous shapes grade high, the rest medium —
+and a lefthook `remotes:` entry pinned to a moving branch or no ref
+at all grades medium, a tag/sha clean. JS lint-staged configs are
+code, not data: discovered and read by the line rules, not parsed.
+Dev-environment shells surface as `EXE013` — `devbox.json` reads as a
+package list, but `shell.init_hook` runs on every `devbox shell` and
+`devbox run`, and flox's `.flox/env/manifest.toml` runs
+`[hook] on-activate` and sources `[profile]` on every
+`flox activate`; an agent told to enter the project environment
+executes both before anyone reads them. An init hook that names a
+manual script (`devbox run bootstrap`) is resolved through
+`shell.scripts`, a called shell function's body is judged where it
+is defined, and plaintext secrets in devbox `env` / flox `[vars]`
+grade `SEC005`. Manual scripts and flox `[services.*]` commands,
+echo/export/alias setup, existence-guarded bare installs, venv
+creation and activation, and defined-but-uncalled functions stay
+clean; a bare `manifest.toml` elsewhere is not flox surface.
+None of it is taxed per turn — it runs once, not every turn.
 
 ## CI
 
@@ -192,7 +283,7 @@ permissions:
   pull-requests: write
 steps:
   - uses: actions/checkout@v4
-  - uses: Sevens1733/ctxbill@v0.3.0
+  - uses: Sevens1733/ctxbill@v0.4.0
     with:
       fail-on: high        # critical | high | medium | never
 ```
@@ -224,7 +315,7 @@ ctxbill actually reads:
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/Sevens1733/ctxbill
-    rev: v0.3.0
+    rev: v0.4.0
     hooks:
       - id: ctxbill
         # args: [--fail-on, critical, --max-tokens, "4000"]
@@ -361,6 +452,19 @@ fingerprints include file paths.
 - [x] Continue YAML + Goose/Crush/Claude-home audit (`.continue/config.yaml` and `.continue/mcpServers/*.yaml` `mcpServers` lists get the structural MCP audit, `${{ secrets.* }}` references clean; `.goosehints` discovered, taxed, and `@imports` followed; `crush.json` `mcp` block and `~/.claude.json` nested `projects.*.mcpServers` audited)
 - [x] Amp/Warp/OpenHands/Factory + Trae/Qoder/CodeBuddy discovery (singular `AGENT.md` and legacy `WARP.md` taxed at root, `.openhands/microagents/` with `repo.md` always-on and triggered siblings untaxed, `.factory/droids/` scanned; `alwaysApply: true` rules taxed in Trae/Qoder/CodeBuddy too; Amp `@path` mentions in `AGENTS.md`/`AGENT.md` followed)
 - [x] Honest tax model (nested `pkg/AGENTS.md`/`CLAUDE.md` scanned but not taxed every turn, `@imports` inherit the host's tax; always-on rules taxed — Claude `.claude/rules/` without `paths:`, Cursor `alwaysApply: true`, Windsurf/Devin `trigger: always_on`)
+
+- [x] Shadow-filename audit (`AGENTS.override.md` — Codex's replacement for `AGENTS.md`, root and `.codex/` global spellings taxed — and the global/desktop MCP configs `mcp_config.json` / `cline_mcp_settings.json` / `mcp_settings.json` / `claude_desktop_config.json` get the structural MCP audit; env-referenced pinned servers clean)
+- [x] Qwen Code + Kilo Code + Crush audit (`QWEN.md` taxed with `@imports` followed, `.qwen/` and `qwen-extension.json` inline `mcpServers` audited; `kilo.jsonc` `mcp`/`permission` blocks, `.kilo/`/legacy `.kilocode/` rules and `.kilocodemodes`; `CRUSH.md` taxed and the startup-interpreted `crushrc` scanned as executable config; benign env-reference/https/ask-deny shapes clean)
+
+- [x] Opaque-file audit (skill scripts scanned in every common language — `.ps1`/`.zsh`/`.rb`/`.mjs`/…; compiled binaries, unreadable `scripts/`/`bin/` files, and oversize agent files surfaced as `OPA001` instead of silently skipped; benign image/font/media/PDF assets silent)
+- [x] Packaged-skill archive audit (`.skill` bundles and `.zip`s in agent trees scanned member by member without extracting, paths shown as `bundle.skill!x/SKILL.md`; traversal/symlink members `ARC001` high, nested/encrypted/oversize members and budget overflow `OPA001`; plain root `.zip` silent, `--fix` never repacks)
+- [x] MCP Bundle + tarball audit (`.mcpb`/`.dxt` scanned wherever they sit, manifest `server.mcp_config` gets the structural MCP audit with `${user_config.*}`/`${__dirname}` clean; `.tar.gz`/`.tgz`/… in agent trees scanned member by member, traversal/link members `ARC001`, special/corrupt members `OPA001`; plain root tarball silent)
+- [x] Workspace auto-execution audit (VS Code `runOn: folderOpen` tasks + `dependsOn` closure `EXE007`, devcontainer lifecycle commands `EXE008` with host `initializeCommand`/`--privileged`/docker-socket high, manual tasks and bare dependency installs clean, evidence redacted, `.envrc` scanned)
+- [x] Committed git-hook audit (`.husky/`/`.githooks/` scripts and `.pre-commit-config.yaml` `EXE009` — dangerous shapes high, moving-branch `rev:` and local entries surfaced; husky boilerplate, lint-staged/commitlint, lone formatters, and tag/sha-pinned hook repos clean, generated `.husky/_/` undiscovered)
+- [x] mise auto-execution audit (`mise.toml` and its `.mise.toml`/`mise.<env>.toml`/`mise/config.toml`/`.config/mise/`/`conf.d` spellings `EXE010` — hooks, `watch_files`, tool `postinstall`, and `[env] _.source` surfaced, `{ task = ... }` resolved through `[tasks.*]` + `depends`, plaintext `[env]` secrets `SEC005`; `mise install`/`corepack enable`/`cargo fmt`/bare installs/lone formatters clean, bare `config.toml` undiscovered)
+- [x] package-manager lifecycle audit (`package.json` preinstall/install/postinstall/prepare + pack/publish hooks and `composer.json` `*-cmd` events `EXE011` — delegation via `npm run <script>` / `@<script>` resolved, chains judged per segment; husky/patch-package/only-allow/Prisma/Nuxt prepare/native builds/build-only prepare/Laravel skeleton clean, manual scripts unflagged)
+- [x] hook-manager config audit (lefthook `run:`/`files:` + `.lefthook/<hook>/` scripts + unpinned `remotes:`, lint-staged `.lintstagedrc*`/package.json key, simple-git-hooks JSON/package.json key `EXE012` — lone formatters with `{staged_files}`, runner lint-staged/commitlint, and tag/sha-pinned remotes clean; JS lint-staged configs discovered for the line rules)
+- [x] dev-environment shell audit (devbox `shell.init_hook` + flox `[hook] on-activate`/`[profile]` `EXE013` — `devbox run <script>` delegation and called function bodies resolved, plaintext `env`/`[vars]` secrets `SEC005`; manual scripts/services, echo/export/alias, guarded bare installs, venv creation/activation, and uncalled functions clean, bare `manifest.toml` undiscovered)
 
 ## License
 

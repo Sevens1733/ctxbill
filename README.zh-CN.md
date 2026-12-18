@@ -79,8 +79,7 @@ commit sha 的条目，按未锁定供应链记报，与未锁定 MCP 包同理�
 Cursor/Trae/Qoder/CodeBuddy `alwaysApply: true`（CodeBuddy 另有
 `type: always`）、Windsurf/Devin `trigger: always_on`、OpenHands
 `repo.md`。
-`.github/workflows/` 与普通文档不是 Agent 表面，永不扫描——除非被记忆
-文件导入：`CLAUDE.md` / `GEMINI.md` / `AGENTS.md` 里的 `@path/to/file` 导入会在启动时
+普通文档不是 Agent 表面，永不扫描——除非被记忆文件导入：`CLAUDE.md` / `GEMINI.md` / `AGENTS.md` 里的 `@path/to/file` 导入会在启动时
 展开进上下文，所以 ctxbill 会跟随导入（递归、四跳；代码段、代码块与
 HTML 注释里的写法是文档、不是导入），把被导入文件当内联指令一样扫描并
 计税，并显形审不了的导入——解析到扫描树之外的导入（`IMP001`）、导入
@@ -200,7 +199,318 @@ lefthook `remotes:` 指向移动分支或根本没写 ref 记 medium，tag/sha
 定义处函数体判定，devbox `env`/flox `[vars]` 明文密钥记
 `SEC005`。手动脚本与 flox `[services.*]` 命令、echo/export/alias
 设置、存在性守卫的裸依赖安装、venv 创建与激活、定义未调用的
-函数不报；裸 `manifest.toml` 不纳入。这一切都不计每轮税——它只跑一次，不是
+函数不报；裸 `manifest.toml` 不纳入。Nix 开发 shell 记
+`EXE014`——`flake.nix`/`shell.nix` 看着像包定义，但 mkShell 的
+`shellHook` 在每次 `nix develop`/`nix-shell` 时执行，devenv 的
+`enterShell` 在每次 `devenv shell` 时执行；Agent 被要求进入
+环境时，两者都在审查前执行。两种字符串形态（缩进
+`''...''` 与双引号）逐行审计——`${pkgs.curl}/bin/curl` 插值
+藏不住命令，被调用的函数按其定义处函数体判定，devenv `env`
+明文密钥记 `SEC005`。packages 列表、echo/export/alias 设置、
+存在性守卫的裸依赖安装、venv 创建与激活、注释里的 hook、
+非字面量 hook（`lib.concatStringsSep`、`inherit shellHook`）、
+定义未调用的函数不报；其它 `.nix` 文件（`default.nix`、
+`home.nix`）不纳入。proto 工具链配置记 `EXE015`——`.prototools`
+（及 `.prototools.<env>`）看着像版本锁定，但 shell 激活会在 cd 时
+把 `[env]` 导出进 shell（`BASH_ENV`、`PROMPT_COMMAND`、
+`NODE_OPTIONS=--require`、`LD_PRELOAD` 让导出变成执行），
+`[shell.aliases]` 可影子日常命令，插件定位符
+（`[plugins.tools]`、`[tools.*] plugin =`）下载并执行第三方
+WASM，`[settings.url-rewrites]` 重定向工具下载来源。新版 proto
+以 `proto trust` 把关，但信任按路径不按内容，CI 更是整体可信。
+普通版本锁定、普通 env（含 dotenv `file =`）、
+`gs = "git status"` 别名、钉版插件定位符不报；env 明文密钥记
+`SEC005`。Agent 启动时进入的环境记 `EXE016`——Cursor
+云端 agent 在构建时跑 `.cursor/environment.json` 的
+`baseInstall`/`install`、每次运行跑 `start`/`terminals`，
+Cursor worktree 创建时跑 `.cursor/worktrees.json` 的
+`setup-worktree*` 命令（或其指向的脚本），Codex 创建
+worktree 时跑 `.codex/environments/*.toml` 的 `[setup]`
+脚本、删除时跑 `[cleanup]`，Copilot 在云端 agent 启动前
+跑 `.github/workflows/copilot-setup-steps.yml`（及
+code-review 双生文件）。仓库
+脚本、危险形态、未钉版/移动 ref 的 action、写权限、
+self-hosted runner 显形；裸安装、启动 docker
+服务/compose 栈、terminal 本就要跑的应用进程、从示例
+种子 `.env`、tag 钉版 action、`contents: read` 不报。
+Codex `[[actions]]` 是手动按钮，只报藏在其后的危险
+形态；`env:` 明文密钥记 `SEC005`。
+编辑器项目本地配置记 `EXE017`——编辑器最先打开克隆的仓库，
+而它的本地配置会执行：Neovim/Vim 的 `exrc` 在启动时 source
+`.nvim.lua`/`.nvimrc`/`.exrc`，Emacs 在访问文件时求值
+`.dir-locals.el` 的 `eval` 条目，VS Code/Zed 工作区设置可把
+仓库内程序指定为 terminal profile（或任务/调试用的
+automation profile）、Zed terminal shell、语言服务器二进制
+或外部格式化器。新版 Neovim 与 Emacs 以按文件的信任提示
+把关 exrc/dir-locals——已审查仓库后来多出毒文件时继承的是
+提示疲劳——Vim 则完全不把关。只设选项的 exrc、只 put 属性
+或定义函数的 `eval`、指向系统 shell 并带 login 参数的
+profile、`.venv` 解释器、`node_modules` 里的语言服务器/
+格式化器不报；启动进程的 exrc/eval、仓库程序当 shell、
+shell `-c` 启动参数、执行型 terminal env（`LD_PRELOAD`、
+`BASH_ENV`、`NODE_OPTIONS=--require`）显形，危险形态记
+high，terminal env 明文密钥记 `SEC005`。
+构建时代码记 `EXE018`——`setup.py` 在 pip install/build 时
+执行、`build.rs` 在 cargo build 时执行，而「装依赖、跑测试」
+正是 Agent 在新克隆里被要求做的第一件事。元数据形态的同类
+也算：`pyproject.toml` 的 `backend-path`、直链 URL 构建
+依赖、Hatch hook 路径，以及 Cargo `.cargo/config.toml` 里
+指向仓库程序的 `runner`/`rustc-wrapper`/`linker`（含
+`LD_PRELOAD` 等执行型 `[env]` 变量）。声明式
+`setup()`/`Extension`、`cc::Build` 编译、钉版索引构建后端、
+裸名/绝对路径的系统工具、普通 `[env]` 值不报；
+setup.py/build.rs 的进程/网络形态与直链 URL 构建依赖记
+high，cargo `[env]` 明文密钥记 `SEC005`。
+包管理器配置记 `EXE019`——`package.json` 旁边的配置文件
+决定包管理器本身在新克隆首次 install 时怎么跑：`.npmrc`
+的 `script-shell`/`node-options=--require` 预加载、被重定向
+的默认 registry、`strict-ssl=false`；`.yarnrc.yml` 里 Yarn
+每条命令都加载的 `yarnPath` 与 `plugins`；`pnpm install`
+内部执行的 `.pnpmfile.cjs` hooks；`bunfig.toml` 的
+`preload` 与 `[install]` registry。标准形态不报：钉版
+`.yarn/releases/yarn-<version>.cjs`、带 checksum 的
+`.yarn/plugins/` 插件、作用域私有 registry、已知公共
+registry/镜像、env 引用的 token、系统 `script-shell`、
+只调内存的 `node-options`、纯改清单的 pnpmfile、项目内
+bun test preload。明文 registry token 记 `SEC005` 且永不
+回显。
+Python 包来源记 `EXE020`——包从哪来在首次 install
+执行其构建脚本之前就已决定：requirements 文件的
+`--index-url`/`--extra-index-url`（依赖混淆形态）/
+`--trusted-host`/直链 URL 与未锁定 VCS 依赖，
+`uv.toml` 与 `[tool.uv]` 的默认索引、
+`allow-insecure-host`、`python-install-mirror` 下载
+重定向，Poetry source，以及 `verify_ssl = false` 的
+Pipfile `[[source]]`。PyPI 与已知镜像、PyTorch/NVIDIA
+extra index、作用域限于具名包的 uv explicit /
+Poetry explicit-priority 索引、hash 与 sha 锁定的
+requirements、本地 path/editable/workspace 依赖不报；
+索引 URL 明文口令记 `SEC005` 且永不回显。
+Go/Cargo 依赖来源记 `EXE021`——Python 一侧的编译语言
+双生面：`go.mod` 的 `replace` 把模块换成 fork 或仓库外
+目录、`go.work` 的 `use` 拉入仓库外模块、`Cargo.toml`
+的 git 依赖绕过 crates.io 校验和、`[patch.crates-io]`
+整体覆盖已发布 crate、不是受审 `build.rs` 的自定义
+构建脚本，以及 `.cargo/config.toml` 的 source
+replacement 重定向全部 crate 拉取（外加仓库程序形态的
+credential provider）。同模块钉版与仓库内 `./`
+replace、版本/registry 作用域依赖、`rev` 锁定的 git
+依赖、仓库内 path/workspace 依赖、vendored source 与
+已知 crates.io 镜像不报；明文 registry token 记
+`SEC005` 且永不回显。
+Ruby/JVM/.NET/PHP 依赖来源记 `EXE022`——其余生态：
+Gemfile 的 `source` 与未锁定 git gem（及 Bundler 每条命令
+都求值的进程/网络形态）、`.gemrc`/`.bundle/config` 的
+镜像与 TLS 开关、pom 里重定义 `central` 的 repository、
+Gradle 的 http `maven` url、被改写的 `mavenCentral`、
+远程 `apply from:` 脚本与 `allowInsecureProtocol`、
+nuget.config 里替换 nuget.org 的 feed、Composer 的
+repositories 与 `packagist.org` 禁用、`secure-http`/
+`disable-tls` 弱化，以及下载构建工具本身的 Gradle/Maven
+wrapper properties。作用域限定的私有 feed 与额外 https
+repository、已知 registry/镜像、`ref` 锁定的 git gem、
+仓库内 path 依赖、env 引用的凭据、sha256 锁定的 wrapper
+下载不报；明文凭据记 `SEC005` 且永不回显。
+`package.json` 的 JS 依赖规格记 `EXE023`——夹在生命周期
+脚本（`EXE011`）与包管理器自身配置（`EXE019`）之间：
+未锁定的 `git+https`/`github:` 简写依赖、http 或离
+registry 的 tarball URL、解析到仓库外的 `file:`/`link:`
+路径、`overrides`/`resolutions`/`pnpm.overrides` 把传递
+依赖悄悄换成上述形态、仓库外的 patch 文件与 workspace。
+registry 版本范围、`npm:` 别名、`workspace:`/`catalog:`、
+仓库内路径、sha 或 `#semver:` 锁定的 git、已知 registry
+的 tarball、版本范围 override（常规安全钉版）不报；
+URL 口令记 `SEC005` 且永不回显。
+任务运行器的解析期执行记 `EXE024`——「跑测试」是新克隆里
+另一条首要指令，而任务文件在被点名的任务之前先跑：make
+在解析时就展开 `$(shell …)` / `!=`（`make -n` 也跑）、
+just 在任意 recipe 运行时求值反引号赋值、go-task 的
+`includes:` 能拉远程 Taskfile 并在本地执行其任务。危险的
+解析期命令（网络、凭据、解释器 `-c`、写仓库外）、把仓库
+程序设为 `SHELL` / `set shell`、解析期运行仓库程序、
+解析到仓库外的 include/import、无 checksum 的远程
+Taskfile include（http 记 high）会显形；普通 recipe、
+版本探针（`git describe`、`uname`）、系统 shell、仓库内
+include、checksum 锁定的远程 include 不报。
+git 子模块记 `EXE025`——「初始化子模块」是新克隆里的另一条
+首要指令，而 `.gitmodules` 决定那份代码从哪来、落到哪：
+命令执行的 `<transport>::` 远程 helper、以 `-` 开头的 URL
+（clone 选项注入）、以 `-` 开头的 ssh 主机（ssh 选项注入）、
+http/git/ftp 明文传输、本地路径克隆（`file://`、绝对路径、
+裸相对路径）、子模块 name/path 逃出仓库树、两个子模块
+占同一 path。https/ssh 与 scp 形态 URL、相对 superproject
+origin 解析的 `../` 相对 URL、branch/shallow/ignore/update
+模式不报——包括 `update = !command`，git 在 `.gitmodules`
+里刻意忽略它；URL 内嵌口令记 `SEC005` 且永不回显。
+容器配置记 `EXE026`——「用 docker compose up 跑起来」是
+新克隆里的另一条首要指令，而 Dockerfile/compose 决定
+容器能碰到宿主的什么：特权服务、宿主 network/pid/ipc
+命名空间、`SYS_ADMIN` 级 capability、unconfined 的
+seccomp/AppArmor、把 docker socket / 宿主根目录 /
+凭据目录 bind 进容器（其他绝对路径或仓库外 bind 记
+medium）、宿主设备、远程或仓库外的 build context /
+include / extends 文件、Dockerfile 无 checksum 的远程
+`ADD`（http 记 high）、`RUN --security=insecure` /
+`--network=host` / 宿主 bind mount、把凭据文件 COPY
+进镜像。普通镜像、端口、命名卷、仓库内 bind、
+`env_file: .env`、env 引用的环境值、checksum 锁定的
+`ADD`、本地 tarball `ADD` 与普通构建步骤不报；
+environment/build args/`ENV`/`ARG` 明文密钥记
+`SEC005` 且永不回显。
+GitHub Actions workflow 与 composite action 记 `EXE027`——
+workflow 是 Agent 的 push/PR 会以仓库 token 触发的可执行
+配置：特权触发（`pull_request_target` / `workflow_run`）
+checkout PR head（「pwn request」）、用户可控 context
+（issue/PR/comment 的 title/body、head ref、commit
+message）直接插进 `run:` 脚本、`permissions: write-all`、
+不可信触发后的 self-hosted runner、钉在移动分支的
+action 与未钉版 Docker action 会显形。tag/sha 钉版
+action、作用域写权限、不 checkout PR 代码的 labeler、
+只在 push 后跑的 self-hosted runner、经 `env:` 传递的
+context（官方缓解写法）不报；`env:` 明文密钥记
+`SEC005` 且永不回显。
+其他 CI 记 `EXE028`——GitLab CI、CircleCI、Jenkins、
+Azure Pipelines、Bitbucket Pipelines、Drone、Buildkite、
+Travis、AppVeyor 的配置是换了名字的同类可执行配置：
+远程 include（http 记 high）、钉在移动 ref 的 project
+include / shared library / orb / plugin、未钉版 pipe 或
+容器镜像、privileged 步骤或把 docker socket 挂进步骤、
+Azure `persistCredentials`，以及各 CI 的模板替换注入
+（Azure `$(...)` PR/分支宏、Jenkins 双引号 `sh` 插
+`params`/`env.CHANGE_*`、CircleCI command 里的
+`<< parameters.* >>`）会显形。本地 include、tag/sha 钉版
+的 ref/orb/pipe/library/镜像、env 引用的密钥值、单引号
+Jenkins `sh` 不报；`variables:`/`environment:` 明文密钥
+记 `SEC005` 且永不回显。
+原生构建配置期代码记 `EXE029`——「配置构建」是新克隆里
+另一条首要指令，CMake（`execute_process`、FetchContent、
+`file(DOWNLOAD)`）、Meson（`run_command`、
+`subprojects/*.wrap` 拉取）、Bazel（`http_archive` /
+`git_repository`、`.bazelrc` 的 `--run_under` /
+`--credential_helper`）都在点名任何 target 之前执行或
+拉取：危险配置期命令（网络、凭据、解释器 `-c`）与明文
+http 拉取记 high，配置期跑仓库程序、移动 git ref、无
+hash 压缩包、include/子目录/仓库解析到仓库外记 medium。
+普通 target、`find_package`、版本探针、hash/commit 锁定
+拉取与仓库内 include 不报；明文密钥记 `SEC005` 且永不
+回显。
+Terraform/OpenTofu 记 `EXE030`——「plan/apply 基础设施」
+是新克隆里的另一条首要指令，`*.tf`/`*.tofu`、
+`terragrunt.hcl`、`.terraformrc` 与提交进仓库的
+`*.tfvars` 都在任何资源被审查之前执行或拉取：
+`local-exec` provisioner 与 `external` 数据源在操作者
+机器上跑，模块 `source` 决定那份代码从哪来，Terragrunt
+钩子包住每一次运行。危险命令（网络、凭据、shell `-c`）
+与明文 http 的模块/backend/provider 镜像记 high；普通
+local-exec/external/钩子命令、移动或缺失的 git ref、
+无版本约束的 registry 模块、无 hash 的压缩包模块、
+仓库外/自定义来源记 medium。普通资源、有版本的
+registry 模块、tag/commit 锁定 git 模块、本地模块与
+变量引用的密钥不报；明文密钥记 `SEC005` 且永不回显。
+Vagrant/Packer 记 `EXE031`——「vagrant up / packer
+build」是新克隆里的另一条首要指令：`Vagrantfile` 是
+Vagrant 对每条命令都在宿主机求值的 Ruby（触发器与自动
+安装的插件也在宿主机跑、同步宿主机根目录等于把整台
+机器交给 guest、`box_url` 决定基础镜像从哪来），Packer
+的 `shell-local` provisioner/post-processor 在操作者
+机器上跑，`required_plugins` 下载 `packer init` 要执行
+的二进制。危险命令、明文 http、同步宿主机根/凭据目录
+记 high；普通宿主机命令、自动安装插件、自定义 box/
+插件来源、无版本插件、同步仓库外路径记 medium。guest
+内 provisioning 是预期形态——普通不报、危险记 high。
+普通 box/网络、有版本 HashiCorp 插件、仓库内同步目录、
+变量引用密钥不报；明文密钥记 `SEC005` 且永不回显。
+Ansible 记 `EXE032`——「跑 playbook」是新克隆里的另一条
+首要指令，它读起来像只在远程执行、实则分工两处：普通
+任务跑在被管主机上，但 `connection: local` /
+`delegate_to: localhost` / `local_action` 任务与
+`lookup('pipe', ...)` 跑在控制机上，`ansible.cfg` 指名
+控制机要加载的插件/模块代码与要执行的 vault 密码脚本，
+`requirements.yml` 决定拉取并执行什么 Galaxy 代码。
+危险命令（网络、凭据、shell `-c`）、明文 http、把凭据
+文件拷到主机记 high；普通控制机命令、仓库插件代码、
+vault 密码脚本、关掉 host-key 检查、SSH `ProxyCommand`、
+跟随移动分支的 git checkout、无版本锁定的 Galaxy
+role/collection 记 medium。远程任务是预期形态——普通
+不报、危险记 high。普通模块、https 拉取、tag 锁定
+checkout、有版本锁定的 Galaxy 需求、仓库内 roles 路径、
+vault 引用密钥不报；明文密钥记 `SEC005` 且永不回显。
+别处的裸 `*.yml` 不纳入。
+本地开发编排记 `EXE033`——「earthly +app / tilt up /
+skaffold dev」是新克隆里的另一条首要指令，三者读起来像
+只在容器里跑、实则分工两处：Earthly target 在容器里跑，
+直到 `LOCALLY` 把 `RUN` 切到宿主机，远程 `FROM`/`IMPORT`
+拉取的 Earthfile 其 target 随后执行；Tiltfile 的 `local()`
+在文件加载期就跑，`load('ext://...')` 拉取的扩展代码
+同样如此；Skaffold host hooks 与自定义 `buildCommand`
+在操作者机器上跑，`requires` 还能拉远程配置。危险宿主机
+命令与明文 http 记 high；普通宿主机命令、无锁定远程
+Earthfile/扩展/配置、跟随移动分支的 `GIT CLONE`、
+privileged `RUN`、把 artifact 存到仓库外记 medium。
+容器内工作是预期形态——普通 Earthly `RUN`、普通
+`local_resource`/`custom_build` 命令、Skaffold container
+hooks 不报，危险 `local_resource` 命令记 high。tag/commit
+锁定的远程引用不报；明文密钥记 `SEC005` 且永不回显。
+Kubernetes 部署配置记 `EXE034`——「helm install /
+kustomize build / helmfile sync」是新克隆里的另一条首要
+指令：`Chart.yaml` 依赖或 helmfile repository 决定 chart
+代码从哪拉、跟随移动分支的 Kustomize 远程 base 决定什么
+manifest 被 apply、helmfile hook 在操作者机器上跑、
+`secretGenerator` literal 是提交进仓库的明文密钥。危险
+hook 命令、明文 http、把凭据文件拉进生成的 secret 记
+high；普通 hook 命令、无锁定远程 base/chart、通配 chart
+版本、绝对本地路径记 medium。预期形态不报：https/oci/
+`@alias` repository、精确或范围 chart 版本、tag/commit
+锁定的远程 base、本地 base/chart（含 `../` monorepo
+路径）、仓库内 generator 文件；明文密钥记 `SEC005` 且
+永不回显。别处的裸 `values.yaml` 不纳入。
+托管平台配置记 `EXE035`——「deploy 一下 / 本地跑起来」是
+新克隆里的另一条首要指令：Netlify/Vercel/Wrangler 的
+build（及 install/dev）命令与 Firebase 的
+`predeploy`/`postdeploy` hook 是在操作者机器上跑的 shell
+命令，env/vars 块是明文密钥被提交进仓库的地方。危险
+（联网/凭据/解释器）命令记 high，绝对的入口/base/插件
+路径记 medium。普通构建命令——包括 Firebase 规范的
+`npm --prefix "$RESOURCE_DIR" run build`——是预期形态不报，
+注册表/本地 Netlify 插件与引用式密钥（Vercel `@name`）
+也不报；明文密钥记 `SEC005` 且永不回显。别处的
+`netlify.json`/`vercel.toml` 不纳入。
+Deno 配置记 `EXE036`——「deno task dev / deno test」是
+新克隆里的另一条首要指令：task 命令是 shell 命令，import
+map 决定裸 specifier 实际解析到哪，lint 插件以代码形态
+加载。危险（联网/凭据/解释器）task、明文 http specifier
+与内嵌 `data:` specifier 记 high；未锁定的
+`jsr:`/`npm:`/https specifier 与绝对的
+workspace/exports/patch 路径记 medium。普通 task、锁定
+版本的 specifier 与仓库内相对 import 是预期形态不报；
+明文密钥记 `SEC005` 且永不回显。别处的裸
+`import_map.json` 不纳入。
+PaaS 部署配置记 `EXE037`——「deploy 一下」是新克隆里的
+另一条首要指令：Fly、Render、Railway 与 Heroku
+（`Procfile`）的 build/release/start 命令是 shell 命令
+（Fly 的 `release_command` 在部署机器上跑、手边就是应用
+的密钥），Fly build image 是拉下来的代码，env 块是明文
+密钥被提交进仓库的地方。危险（联网/凭据/解释器）命令
+记 high；未锁定（`:latest` 或无 tag）的 build image 与
+绝对的 dockerfile/root 路径记 medium。普通
+build/start/release 命令、tag/digest 锁定的 image、留给
+同步（`sync: false`）或自动生成的 Render env var 是
+预期形态不报；明文密钥记 `SEC005` 且永不回显。别处的
+`fly.json`/`render.json`/`railway.yaml`/小写 `procfile`
+不纳入。
+Serverless / Pulumi 配置记 `EXE038`——「sls deploy /
+pulumi up」是新克隆里的另一条首要指令：Serverless 插件
+在每条命令时以代码形态加载，`custom.scripts` hook 在
+package/deploy 时跑 shell，Pulumi 的 `main` 指名
+`pulumi up` 执行的程序，stack 配置
+（`Pulumi.<stack>.yaml`）是明文密钥与加密值并排存放的
+地方。危险（联网/凭据/解释器）hook 命令记 high；指向
+仓库外的插件、handler 或 `main` 记 medium。普通插件名、
+普通 hook 命令、仓库内 handler/`main`、
+`${env:...}`/`${ssm:...}` 引用与 Pulumi `secure:` 值是
+预期形态不报；明文密钥记 `SEC005` 且永不回显。别处的小写
+`pulumi.yaml` 或 `serverless.toml` 不纳入。
+这一切都不计每轮税——它只跑一次，不是
 每轮都跑。
 
 ## CI
@@ -369,6 +679,32 @@ GitHub Action 里传 `baseline: ctxbill-baseline.json` 即可。基线内的
 - [x] 包管理器生命周期审计（`package.json` 的 preinstall/install/postinstall/prepare 与 pack/publish 钩子、`composer.json` 的 `*-cmd` 事件记 `EXE011`——`npm run <script>` / `@<script>` 委托解析到真命令、链式命令逐段判定；husky/patch-package/only-allow/Prisma/Nuxt prepare/原生构建/只构建的 prepare/Laravel 脚手架不报，手动脚本不报）
 - [x] Hook 管理器配置审计（lefthook 的 `run:`/`files:` + `.lefthook/<hook>/` 脚本 + 未锁定 `remotes:`、lint-staged 的 `.lintstagedrc*`/package.json 键、simple-git-hooks 的 JSON/package.json 键记 `EXE012`——带 `{staged_files}` 的单独格式化命令、经运行器的 lint-staged/commitlint、tag/sha 锁定的 remote 不报；JS 形态 lint-staged 配置纳入发现面走行规则）
 - [x] 开发环境 shell 审计（devbox `shell.init_hook` + flox `[hook] on-activate`/`[profile]` 记 `EXE013`——`devbox run <script>` 委托与被调用函数体解析到真命令，`env`/`[vars]` 明文密钥记 `SEC005`；手动脚本/services、echo/export/alias、守卫的裸安装、venv 创建/激活、未调用函数不报，裸 `manifest.toml` 不纳入）
+- [x] Nix 开发 shell 审计（flake/shell `shellHook` + devenv `enterShell` 记 `EXE014`，两种字符串形态——`${pkgs.curl}/bin/curl` 插值与被调用函数体解析到真命令，devenv `env` 明文密钥记 `SEC005`；packages/echo/export/alias/守卫的裸安装/venv 创建/激活/注释与非字面量 hook/未调用函数不报，其它 `.nix` 文件不纳入）
+- [x] proto 工具链审计（`.prototools` `[env]` 执行型变量、影子命令的 `[shell.aliases]`、未钉版/http 插件定位符、`url-rewrites` 下载重定向、弱化下载 TLS 记 `EXE015`，env 明文密钥记 `SEC005`；普通锁定、普通 env/dotenv 文件、不影子别名、钉版插件不报）
+- [x] Agent 环境 setup 审计（Cursor `.cursor/environment.json` 的 install/start/terminals + `.cursor/worktrees.json` setup、Codex `.codex/environments/*.toml` 的 setup/cleanup、Copilot `copilot-setup-steps.yml`/`copilot-code-review.yml` 的 run 步骤/未钉版 action/写权限/self-hosted runner 记 `EXE016`，`env:` 明文密钥记 `SEC005`；裸安装、docker 服务/compose 启动、dev-server terminal、`.env` 种子、tag 钉版 action、`contents: read` 与普通 workflow 不报）
+- [x] 编辑器项目本地配置审计（Neovim/Vim `exrc` 的 `.nvim.lua`/`.nvimrc`/`.exrc` 启动进程行、Emacs `.dir-locals.el` `eval` 的进程/URL/加载形态、VS Code terminal/automation profile + terminal env + 非解释器的 `python.defaultInterpreterPath`、Zed terminal shell/env + 语言服务器二进制 + 外部格式化器记 `EXE017`，terminal env 明文密钥记 `SEC005`；只设选项的 exrc、put/defun 型 `eval`、系统 shell + login 参数的 profile、`.venv` 解释器、`node_modules` 服务器/格式化器不报）
+- [x] 构建时代码审计（`setup.py`/`build.rs` 进程/网络行、`pyproject.toml` 的 `backend-path` + 直链 URL 构建依赖 + Hatch hook 路径、`.cargo/config.toml` 指向仓库程序的 `runner`/`rustc-wrapper`/`linker` + 执行型 `[env]` 记 `EXE018`，cargo `[env]` 明文密钥记 `SEC005`；声明式 `setup()`、`cc::Build`、钉版索引后端、裸名/绝对路径系统工具、普通 `[env]` 不报）
+- [x] 包管理器配置审计（`.npmrc` 仓库程序 `script-shell`/`node-options` 预加载/默认 registry 重定向/`strict-ssl=false`、`.yarnrc.yml` 非标准 `yarnPath`/插件/http 白名单、`.pnpmfile.cjs` 进程/网络 hook 行、`bunfig.toml` 项目外 `preload`/`[install]` registry 记 `EXE019`，明文 registry token 记 `SEC005`；钉版 `.yarn/releases` yarn、带 checksum 的 `.yarn/plugins/`、作用域私有 registry、已知 registry/镜像、env 引用 token、系统 shell、只调内存的 `node-options`、纯改清单 pnpmfile、项目内 bun test preload 不报）
+- [x] Python 包来源审计（requirements 的 `--index-url`/`--extra-index-url`/`--trusted-host`/直链 URL 与未锁定 VCS 依赖/`--find-links`/`--global-option`、`uv.toml` 与 `[tool.uv]` 默认索引/`allow-insecure-host`/`python-install-mirror`、Poetry source、Pipfile `[[source]]` 的 `verify_ssl = false` 记 `EXE020`，索引 URL 明文口令记 `SEC005`；PyPI/已知镜像、PyTorch/NVIDIA extra index、uv/Poetry explicit 索引、hash/sha 锁定与本地 path/editable/workspace 依赖不报，裸 `notes.txt` 不纳入）
+- [x] Go/Cargo 依赖来源审计（`go.mod` fork/仓库外 `replace`、`go.work` 仓库外 `use`、`Cargo.toml` 未锁定 git + 仓库外 path + `[patch]` 依赖 + 自定义构建脚本、`.cargo/config.toml` crates-io source replacement + 仓库 credential provider 记 `EXE021`，明文 registry token 记 `SEC005`；同模块/仓库内 replace、rev 锁定 git、仓库内 path/workspace、vendored source、已知镜像不报）
+- [x] Ruby/JVM/.NET/PHP 依赖来源审计（Gemfile source/未锁定 git + 仓库外 path + 求值进程/网络、`.gemrc`/`.bundle/config` 镜像 + TLS、pom `central` 重定义、Gradle http maven/`mavenCentral` 改写/远程 `apply from:`/`allowInsecureProtocol`、nuget.config 默认 feed 替换、Composer packagist 禁用 + `secure-http`/`disable-tls`、Gradle/Maven wrapper 下载记 `EXE022`，明文凭据记 `SEC005`；作用域私有 feed、已知 registry/镜像、ref 锁定 git gem、仓库内 path 依赖、env 凭据、sha256 锁定 wrapper 不报，裸 `*.properties` 不纳入）
+- [x] JS 依赖规格审计（`package.json` 未锁定 git/`github:` 简写、http/离 registry tarball、仓库外 `file:`/`link:`/patch/workspace、`overrides`/`resolutions`/`pnpm.overrides` 换包记 `EXE023`，URL 口令记 `SEC005`；registry 范围、`npm:` 别名、`workspace:`/`catalog:`、仓库内路径、sha/`#semver:` 锁定 git、已知 registry tarball、版本范围 override 不报）
+- [x] 任务运行器解析期审计（`Makefile`/`.mk` 的 `$(shell …)`/`!=` + 仓库程序 `SHELL` + 仓库外 `include`、`justfile` 反引号赋值 + 仓库程序 `set shell` + 仓库外 `import`、`Taskfile.yml` 无 checksum/http 远程 include + 仓库外 include + 危险 `sh:` 变量记 `EXE024`；普通 recipe、版本探针、系统 shell、仓库内 include、checksum 锁定远程 include 不报）
+- [x] git 子模块审计（`.gitmodules` 命令执行 `<transport>::` + dash URL/ssh 主机选项注入 + http/git/ftp 明文 + 本地路径克隆 + name/path 逃逸 + 重复 path 记 `EXE025`；https/ssh/scp 形态与 `../` 相对 URL、branch/shallow/update 模式——含 git 刻意忽略的 `update = !command`——不报，URL 口令记 `SEC005`）
+
+- [x] GitHub Actions 审计（`.github/workflows/*.yml` + composite `action.yml`：特权触发 checkout PR head、用户可控 context 插进 `run:`、`permissions: write-all`、不可信触发后的 self-hosted runner、移动 ref/未钉版 Docker action 记 `EXE027`，`env:` 明文密钥记 `SEC005`；tag/sha 钉版 action、作用域写权限、不 checkout 的 PR labeler、push 后的 self-hosted、`env:` 传递 context 不报）
+- [x] 非 GitHub CI 审计（GitLab/CircleCI/Jenkins/Azure/Bitbucket/Drone/Buildkite/Travis/AppVeyor：远程 include、移动 ref 的 library/orb/plugin、未钉版 pipe/镜像、privileged 步骤/docker socket 挂载、`persistCredentials`、宏/GString/参数注入记 `EXE028`，`variables:` 明文密钥记 `SEC005`；本地 include、钉版 ref/镜像、env 引用值、单引号 `sh` 不报）
+- [x] 原生构建配置期审计（CMake `execute_process`/FetchContent/`file(DOWNLOAD)`、Meson `run_command` + `subprojects/*.wrap`、Bazel `http_archive`/`git_repository` + `.bazelrc` `--run_under`/`--credential_helper`：危险配置期命令/http 拉取 high，配置期仓库程序、移动 git ref、无 hash 压缩包、仓库外 include/仓库 medium `EXE029`，明文密钥 `SEC005`；普通 target、`find_package`、版本探针、hash/commit 锁定拉取、仓库内 include 不报，裸 `*.wrap`/`BUILD.bazel` 不纳入）
+- [x] Terraform/OpenTofu 审计（`*.tf`/`*.tofu` 的 `local-exec` provisioner + `external` 数据源、模块 `source` 移动 ref/无版本 registry/压缩包/仓库外、Terragrunt 钩子与 source、`.terraformrc` provider 镜像/凭据、提交的 `*.tfvars`：危险命令/明文 http high，普通 plan/apply 命令与未锁定拉取 medium `EXE030`，明文密钥 `SEC005`；普通资源、有版本 registry 与 tag/commit 锁定 git 模块、本地模块、变量引用密钥不报，裸 `*.hcl` 不纳入）
+- [x] Vagrant/Packer 审计（`Vagrantfile` 宿主机 Ruby/触发器/自动安装插件/`box_url`/同步宿主机根、`*.pkr.hcl` 的 `shell-local` provisioner/post-processor + `required_plugins` 来源/版本、提交的 `*.pkrvars.hcl`：危险命令/明文 http/同步凭据目录 high，普通宿主机命令/自定义或无版本拉取/同步仓库外路径 medium `EXE031`，明文密钥 `SEC005`；具名 box、普通 guest provisioning、有版本 HashiCorp 插件、仓库内同步目录不报，裸 `*.hcl` 不纳入）
+- [x] Ansible 审计（`ansible.cfg` 插件/模块路径 + vault 密码脚本 + host-key 检查 + SSH `ProxyCommand`、playbook/role 的 `delegate_to: localhost`/`local_action`/`lookup('pipe')` 控制机命令、http 拉取 + 移动分支 git checkout + 凭据文件拷贝、无版本锁定的 Galaxy `requirements.yml`：危险命令/明文 http/凭据拷贝 high，普通控制机命令/仓库插件代码/关 host-key 检查/无锁定拉取 medium `EXE032`，明文密钥 `SEC005`；普通远程任务、https 拉取、tag 锁定 checkout、有版本锁定 Galaxy 需求、仓库内 roles、vault 引用密钥不报，裸 `*.yml` 不纳入）
+- [x] 本地开发编排审计（Earthfile `LOCALLY` 宿主机 `RUN` + 远程 `FROM`/`IMPORT` + 移动分支 `GIT CLONE` + artifact 存仓库外、Tiltfile 加载期 `local()` + `ext://` 扩展 + 危险 `local_resource`/`custom_build` 命令、Skaffold host hooks + 自定义 `buildCommand` + 无锁定远程 `requires`：危险宿主机命令/明文 http high，普通宿主机命令/无锁定远程拉取 medium `EXE033`，明文密钥 `SEC005`；普通容器 `RUN`、普通 dev-server/构建命令、container hooks、锁定远程引用不报）
+- [x] Kubernetes 部署审计（`Chart.yaml` 依赖 + helmfile repositories/releases/hooks、Kustomize 远程 base/`helmCharts`/`secretGenerator`：危险 hook 命令/明文 http/凭据文件进生成的 secret high，普通 hook 命令/无锁定远程 base/通配 chart 版本 medium `EXE034`，明文密钥 `SEC005`；https/oci repository、精确或范围版本、锁定远程 base、本地 base/chart 不报，裸 `values.yaml` 不纳入）
+- [x] 托管平台审计（Netlify/Vercel/Wrangler build/install/dev 命令 + Firebase `predeploy`/`postdeploy` hook + env/vars 块：危险命令 high，绝对入口/base/插件路径 medium `EXE035`，明文密钥 `SEC005`；普通构建命令、注册表/本地插件、引用式 `@name` 密钥不报，`netlify.json`/`vercel.toml` 不纳入）
+- [x] Deno 配置审计（`deno.json(c)` task 命令 + import map specifier + lint 插件 + workspace/exports 路径：危险 task/明文 http/`data:` specifier 记 high，未锁定 `jsr:`/`npm:`/https specifier 与绝对路径记 medium `EXE036`，明文密钥 `SEC005`；普通 task、锁定版本 specifier、仓库内相对 import 不报，裸 `import_map.json` 不纳入）
+- [x] Serverless/Pulumi 审计（`serverless.yml|yaml|json` 插件 + `custom.scripts` hook + handler、`Pulumi.yaml` `main`、`Pulumi.<stack>.yaml` stack 配置：危险 hook 命令 high，指向仓库外的插件/handler/`main` medium `EXE038`，明文密钥 `SEC005`；普通/本地插件、普通 hook 命令、仓库内路径、`${env:...}`/`${ssm:...}` 引用、Pulumi `secure:` 值不报，小写 `pulumi.yaml`/`serverless.toml` 不纳入）
+- [x] PaaS 部署审计（`fly.toml` release/process 命令 + build image、`render.yaml` build/start 命令 + `envVars`、`railway.json|toml` build/start 命令、`Procfile` process 命令：危险命令记 high，未锁定 build image 与绝对 dockerfile/root 路径记 medium `EXE037`，明文密钥 `SEC005`；普通命令、锁定 image、`sync: false`/自动生成 env var 不报，`fly.json`/`render.json`/`railway.yaml`/小写 `procfile` 不纳入）
+- [x] 容器配置审计（Dockerfile/Containerfile + compose 宿主逃逸形态：privileged、宿主命名空间、`SYS_ADMIN` cap、unconfined seccomp/AppArmor、docker socket/宿主根/凭据 bind、宿主设备、远程/仓库外 build context、无锁定远程 `ADD`、`RUN --security=insecure`/`--network=host`、凭据 `COPY` 记 `EXE026`，environment 明文密钥记 `SEC005`；普通镜像/端口、命名卷、仓库内 bind、`env_file: .env`、env 引用值、checksum 锁定 `ADD` 不报）
 
 ## 许可证
 

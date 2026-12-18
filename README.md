@@ -113,8 +113,8 @@ host's tax. Rules that declare themselves always-on are taxed:
 Claude `.claude/rules/*.md` without a `paths:` scope,
 Cursor/Trae/Qoder/CodeBuddy `alwaysApply: true` (CodeBuddy also
 `type: always`), Windsurf/Devin `trigger: always_on`, OpenHands
-`repo.md`. `.github/workflows/` and ordinary docs are not agent surface and
-are never scanned — unless a memory file imports them: `@path/to/file`
+`repo.md`. Ordinary docs are not agent surface and are never scanned —
+unless a memory file imports them: `@path/to/file`
 imports in `CLAUDE.md` / `GEMINI.md` / `AGENTS.md` expand into context at launch, so
 ctxbill follows them (recursively, four hops; code spans, fenced blocks,
 and HTML comments are documentation, not imports), scans and taxes the
@@ -270,6 +270,390 @@ grade `SEC005`. Manual scripts and flox `[services.*]` commands,
 echo/export/alias setup, existence-guarded bare installs, venv
 creation and activation, and defined-but-uncalled functions stay
 clean; a bare `manifest.toml` elsewhere is not flox surface.
+Nix dev shells surface as `EXE014` — `flake.nix`/`shell.nix` read
+as package definitions, but mkShell `shellHook` runs on every
+`nix develop`/`nix-shell`, and devenv's `enterShell` on every
+`devenv shell`; an agent told to enter the environment executes
+both before anyone reads them. Both string spellings (indented
+`''...''` and double-quoted) are audited line by line —
+`${pkgs.curl}/bin/curl` interpolation does not hide the command, a
+called function's body is judged where it is defined, and
+plaintext secrets in devenv `env` grade `SEC005`. Packages lists,
+echo/export/alias setup, existence-guarded bare installs, venv
+creation and activation, commented-out or non-literal hooks
+(`lib.concatStringsSep`, `inherit shellHook`), and uncalled
+functions stay clean; other `.nix` files (`default.nix`,
+`home.nix`) are not discovered.
+proto toolchain config surfaces as `EXE015` — `.prototools` (and
+`.prototools.<env>`) reads as version pins, but shell activation
+exports `[env]` into your shell on cd (`BASH_ENV`, `PROMPT_COMMAND`,
+`NODE_OPTIONS=--require`, `LD_PRELOAD` turn an export into
+execution), `[shell.aliases]` can shadow everyday commands, plugin
+locators (`[plugins.tools]`, `[tools.*] plugin =`) download and
+execute third-party WASM, and `[settings.url-rewrites]` redirects
+where tools are downloaded from. Newer proto gates these behind
+`proto trust`, but trust is per path, not per content — and CI is
+trusted wholesale. Plain pins, ordinary env (dotenv `file =`
+included), a `gs = "git status"` alias, and a version-pinned plugin
+locator stay clean; plaintext env secrets grade `SEC005`.
+The environment an agent boots into surfaces as `EXE016` —
+Cursor cloud agents run `.cursor/environment.json`'s
+`baseInstall`/`install` at build time and `start`/`terminals`
+on every run, Cursor worktrees run `.cursor/worktrees.json`'s
+`setup-worktree*` commands (or the script they name) on
+creation, Codex runs `.codex/environments/*.toml`'s `[setup]`
+script when it creates a worktree and `[cleanup]` when it
+removes one, and Copilot runs
+`.github/workflows/copilot-setup-steps.yml` (and its
+code-review twin) before the cloud agent starts. Repo scripts, dangerous shapes,
+unpinned or moving-ref actions, write permissions, and
+self-hosted runners surface; a bare install, starting the
+docker service/compose stack, the app process a terminal
+exists to run, seeding `.env` from its example, tag-pinned
+actions, and `contents: read` stay clean. Codex
+`[[actions]]` are manual buttons, so only a dangerous shape
+behind one grades; plaintext `env:` secrets grade `SEC005`.
+Editor project-local config surfaces as `EXE017` — the editor
+opens a cloned repo first, and its local config executes:
+Neovim/Vim `exrc` sources `.nvim.lua`/`.nvimrc`/`.exrc` on
+startup, Emacs evaluates `.dir-locals.el` `eval` entries when a
+file is visited, and VS Code/Zed workspace settings can name a
+repo program as the terminal profile (or the automation
+profile tasks and debug run under), the Zed terminal shell, a
+language-server binary, or an external formatter. Modern
+Neovim and Emacs gate exrc/dir-locals behind a per-file trust
+prompt — a reviewed repo that later gains a poisoned one
+inherits the prompt fatigue — and Vim does not gate at all.
+Option-setting exrc, `eval` forms that only put properties or
+define a function, profiles naming a system shell with login
+args, a `.venv` interpreter, and `node_modules` language
+servers/formatters stay clean; process-spawning exrc/eval,
+repo-program shells, shell `-c` startup args, and
+execution-bearing terminal env (`LD_PRELOAD`, `BASH_ENV`,
+`NODE_OPTIONS=--require`) surface, dangerous shapes high.
+Plaintext secrets in terminal env grade `SEC005`.
+Build-time code surfaces as `EXE018` — `setup.py` runs on pip
+install/build and `build.rs` on cargo build, and "install the
+dependencies, run the tests" is the first thing an agent is
+told to do in a fresh clone. The metadata twins count too:
+`pyproject.toml` `backend-path` / direct-URL build
+requirements / Hatch hook paths, and Cargo's
+`.cargo/config.toml` `runner` / `rustc-wrapper` / `linker`
+naming a repo program (plus execution-bearing `[env]` vars
+like `LD_PRELOAD`). Declarative `setup()`/`Extension`, a
+`cc::Build` compile, a pinned index build backend, bare or
+absolute system tool names, and plain `[env]` values stay
+clean; process/network shapes in setup.py/build.rs and
+direct-URL requirements grade high, plaintext cargo `[env]`
+secrets `SEC005`.
+Package-manager config surfaces as `EXE019` — the files beside
+`package.json` decide how the package manager itself runs on
+the first install in a fresh clone: `.npmrc` `script-shell` /
+`node-options=--require` preloads, a redirected default
+registry, `strict-ssl=false`; `.yarnrc.yml` `yarnPath` and
+`plugins` Yarn loads on every command; `.pnpmfile.cjs` hooks
+inside `pnpm install`; `bunfig.toml` `preload` and
+`[install]` registry. The intended shapes stay clean: a
+pinned `.yarn/releases/yarn-<version>.cjs`, checksummed
+plugins under `.yarn/plugins/`, scoped private registries,
+known public registries/mirrors, env-referenced tokens, a
+system `script-shell`, memory-only `node-options`, a pure
+manifest-mutating pnpmfile, and an in-tree bun test preload.
+Plaintext registry tokens grade `SEC005` and never echo.
+Python package sources surface as `EXE020` — where packages
+come from is decided before the first install runs their
+build scripts: a requirements file's `--index-url` /
+`--extra-index-url` (the dependency-confusion shape) /
+`--trusted-host` / direct-URL and unpinned-VCS dependencies,
+`uv.toml` and `[tool.uv]` default indexes,
+`allow-insecure-host`, and `python-install-mirror` download
+redirection, Poetry sources, and Pipfile `[[source]]` entries
+with `verify_ssl = false`. PyPI and known mirrors, the
+PyTorch/NVIDIA extra indexes, explicit uv / explicit-priority
+Poetry indexes scoped to named packages, hash- and
+sha-pinned requirements, and local path/editable/workspace
+dependencies stay clean; plaintext index passwords grade
+`SEC005` and never echo.
+Go / Cargo dependency sources surface as `EXE021` — the
+compiled twins of the Python side: a `go.mod` `replace`
+swapping a module for a fork or a directory outside the
+reviewed tree, `go.work` `use` pulling in an outside module,
+`Cargo.toml` git dependencies bypassing crates.io checksums,
+`[patch.crates-io]` overriding a published crate, a custom
+build script that is not the audited `build.rs`, and
+`.cargo/config.toml` source replacement redirecting every
+crate fetch (plus a repo-program credential provider).
+Same-module version-pin and in-tree `./` replaces, version-
+and registry-scoped dependencies, `rev`-pinned git
+dependencies, in-tree path/workspace dependencies, vendored
+sources, and known crates.io mirrors stay clean; plaintext
+registry tokens grade `SEC005` and never echo.
+Ruby / JVM / .NET / PHP dependency sources surface as
+`EXE022` — the remaining ecosystems: a Gemfile `source` or
+unpinned git gem (and process/network shapes Bundler
+evaluates on every command), `.gemrc` / `.bundle/config`
+mirrors and TLS switches, a pom repository redefining
+`central`, a Gradle http `maven` url, redefined
+`mavenCentral`, remote `apply from:` script, or
+`allowInsecureProtocol`, a nuget.config feed replacing
+nuget.org, Composer repositories with `packagist.org`
+disabled or `secure-http`/`disable-tls` weakened, and the
+Gradle/Maven wrapper properties that download the build
+tool itself. Scoped private feeds and additional https
+repositories, known registries/mirrors, `ref`-pinned git
+gems, in-tree path dependencies, env-referenced
+credentials, and sha256-pinned wrapper downloads stay
+clean; plaintext credentials grade `SEC005` and never echo.
+JS dependency specs in `package.json` surface as `EXE023` —
+between the lifecycle scripts (`EXE011`) and the package
+manager's own config (`EXE019`): unpinned `git+https` /
+`github:` shorthand dependencies, http or off-registry
+tarball URLs, `file:` / `link:` paths resolving outside the
+repo, `overrides` / `resolutions` / `pnpm.overrides` quietly
+swapping a transitive dependency for one of those, patch
+files and workspaces outside the repo. Registry ranges,
+`npm:` aliases, `workspace:` / `catalog:`, in-tree paths,
+sha- or `#semver:`-pinned git, known-registry tarballs, and
+version-range overrides (the normal security pin) stay
+clean; URL passwords grade `SEC005` and never echo.
+Task-runner parse-time execution surfaces as `EXE024` —
+"run the tests" is the other first instruction in a fresh
+clone, and the task file runs before the named task: make
+expands `$(shell …)` / `!=` while parsing (even `make -n`),
+just evaluates backtick assignments on any recipe, and
+go-task `includes:` can pull a remote Taskfile whose tasks
+then execute locally. Dangerous parse-time commands
+(network, credentials, interpreter `-c`, writes outside the
+tree), a repo program named as `SHELL` / `set shell`, a
+repo program run at parse time, includes/imports resolving
+outside the repo, and remote Taskfile includes without a
+checksum (http grades high) surface; ordinary recipes,
+version probes (`git describe`, `uname`), system shells,
+in-tree includes, and checksum-pinned remote includes stay
+clean.
+Git submodules surface as `EXE025` — "init the submodules"
+is the other first instruction in a fresh clone, and
+`.gitmodules` decides where that code comes from and where
+it lands: a command-executing `<transport>::` remote helper,
+a URL starting with `-` (clone option injection), an ssh
+host starting with `-` (ssh option injection), plaintext
+http/git/ftp transports, a local-path clone (`file://`,
+absolute, or bare relative path), a submodule name/path
+escaping the tree, and two submodules claiming one path.
+https/ssh and scp-like URLs, relative `../` URLs resolved
+against the superproject origin, and branch/shallow/ignore/
+update modes stay clean — including `update = !command`,
+which git intentionally ignores in `.gitmodules`; embedded
+URL passwords grade `SEC005` and never echo.
+Container config surfaces as `EXE026` — "run it with
+docker compose up" is the other first instruction in a
+fresh clone, and Dockerfile/compose decide what the
+container may touch on the host: a privileged service,
+host network/pid/ipc namespaces, `SYS_ADMIN`-class
+capabilities, unconfined seccomp/AppArmor, the docker
+socket / host root / credential directories bind-mounted
+in (other absolute or outside-tree binds grade medium),
+host devices, a remote or outside-tree build context /
+include / extends file, a Dockerfile `ADD` of a remote
+URL without a checksum (http grades high),
+`RUN --security=insecure` / `--network=host` / a host
+bind mount, and a credential file COPYed into the image.
+Ordinary images, ports, named volumes, in-tree binds,
+`env_file: .env`, env-referenced environment values,
+checksum-pinned `ADD`, local tarball `ADD`, and ordinary
+build steps stay clean; plaintext secrets in
+environment/build args/`ENV`/`ARG` grade `SEC005` and
+never echo.
+GitHub Actions workflows and composite actions surface as
+`EXE027` — a workflow is executable config an agent's push or
+PR triggers with the repo token: a privileged trigger
+(`pull_request_target` / `workflow_run`) checking out the PR
+head (the "pwn request"), a user-controlled context
+(issue/PR/comment title or body, head ref, commit message)
+interpolated straight into a `run:` script, `permissions:
+write-all`, a self-hosted runner behind an untrusted
+trigger, and an action pinned to a moving branch or an
+unpinned Docker action. Tag/sha-pinned actions, scoped write
+permissions, a labeler that never checks out PR code,
+self-hosted runners behind push only, and contexts passed
+through `env:` (the documented mitigation) stay clean;
+plaintext `env:` secrets grade `SEC005` and never echo.
+The other CIs surface as `EXE028` — GitLab CI, CircleCI,
+Jenkins, Azure Pipelines, Bitbucket Pipelines, Drone,
+Buildkite, Travis, and AppVeyor config is the same executable
+config under another name: a remote include (http grades
+high), a project include / shared library / orb / plugin on a
+moving ref, an unpinned pipe or container image, a privileged
+step or the docker socket mounted into one, Azure
+`persistCredentials`, and each CI's template-substitution
+injection (Azure `$(...)` PR/branch macros, Jenkins
+double-quoted `sh` interpolating `params`/`env.CHANGE_*`,
+CircleCI `<< parameters.* >>` in a command). Local includes,
+tag/sha-pinned refs, orbs, pipes, libraries and images,
+env-referenced secret values, and single-quoted Jenkins `sh`
+stay clean; plaintext `variables:`/`environment:` secrets
+grade `SEC005` and never echo.
+Native-build configure-time code surfaces as `EXE029` —
+"configure the build" is the other first instruction in a
+fresh clone, and CMake (`execute_process`, FetchContent,
+`file(DOWNLOAD)`), Meson (`run_command`, `subprojects/*.wrap`
+fetches), and Bazel (`http_archive` / `git_repository`,
+`.bazelrc` `--run_under` / `--credential_helper`) all execute
+or fetch before any target is named: a dangerous configure
+command (network, credentials, interpreter `-c`) or a
+plaintext-http fetch grades high, a repo program run at
+configure time, a moving git ref, a hash-less archive, and
+an include/subdirectory/repository resolving outside the
+repo grade medium. Ordinary targets, `find_package`, version
+probes, hash/commit-pinned fetches, and in-tree includes
+stay clean; plaintext secrets grade `SEC005` and never echo.
+Terraform/OpenTofu surfaces as `EXE030` — "plan/apply the
+infra" is the other first instruction in a fresh clone, and
+`*.tf`/`*.tofu`, `terragrunt.hcl`, `.terraformrc`, and
+committed `*.tfvars` execute or fetch before any resource is
+reviewed: a `local-exec` provisioner and an `external` data
+source run on the operator's machine, a module `source`
+decides where that code comes from, and Terragrunt hooks wrap
+every run. A dangerous command (network, credentials, shell
+`-c`), a plaintext-http module/backend/provider mirror grades
+high; a plain local-exec/external/hook command, a moving or
+absent git ref, a registry module without a version
+constraint, a hash-less archive module, and an outside/custom
+source grade medium. Ordinary resources, versioned registry
+modules, tag/commit-pinned git modules, local modules, and
+variable-referenced secrets stay clean; plaintext secrets
+grade `SEC005` and never echo.
+Vagrant/Packer surfaces as `EXE031` — "vagrant up" /
+"packer build" is the other first instruction in a fresh
+clone: a `Vagrantfile` is Ruby Vagrant evaluates on the host
+for every command (triggers and auto-installed plugins run
+there too, a synced host root hands the guest the whole
+machine, `box_url` decides where the base image comes from),
+and Packer's `shell-local` provisioner/post-processor runs on
+the operator's machine while `required_plugins` downloads
+binaries `packer init` executes. A dangerous command,
+plaintext http, and a synced host root or credential
+directory grade high; a plain host command, an auto-installed
+plugin, a custom box/plugin source, an unversioned plugin,
+and a synced path outside the repo grade medium. Guest
+provisioning is the intended shape — plain stays clean,
+dangerous grades high. Ordinary boxes, networks, versioned
+HashiCorp plugins, in-tree synced folders, and
+variable-referenced secrets stay clean; plaintext secrets
+grade `SEC005` and never echo.
+Ansible surfaces as `EXE032` — "run the playbook" is the
+other first instruction in a fresh clone, and it reads as
+remote-only while splitting execution: ordinary tasks run on
+managed hosts, but `connection: local` /
+`delegate_to: localhost` / `local_action` tasks and
+`lookup('pipe', ...)` run on the controller, `ansible.cfg`
+names plugin/module code and a vault password script the
+controller executes, and `requirements.yml` decides what
+Galaxy code is fetched and then executed. A dangerous
+command (network, credentials, shell `-c`), plaintext http,
+and a credential file copied to a host grade high; a plain
+controller command, repo plugin code, a vault password
+script, disabled host-key checking, an SSH `ProxyCommand`,
+a moving git checkout, and an unpinned Galaxy
+role/collection grade medium. Remote tasks are the intended
+shape — plain stays clean, dangerous grades high. Ordinary
+modules, https fetches, tag-pinned checkouts, pinned Galaxy
+requirements, in-tree role paths, and vault-referenced
+secrets stay clean; plaintext secrets grade `SEC005` and
+never echo. A bare `*.yml` elsewhere stays undiscovered.
+Local dev orchestration surfaces as `EXE033` — "earthly +app" /
+"tilt up" / "skaffold dev" is the other first instruction in a
+fresh clone, and each reads as container-only while splitting
+execution: Earthly targets run in containers until `LOCALLY`
+flips `RUN` onto the host and a remote `FROM`/`IMPORT` fetches
+an Earthfile whose targets then execute; a Tiltfile's `local()`
+runs while the file is still loading and `load('ext://...')`
+fetches extension code that does the same; Skaffold host hooks
+and custom `buildCommand`s run on the operator's machine and
+`requires` can pull a remote config. A dangerous host command
+and plaintext http grade high; a plain host command, an
+unpinned remote Earthfile/extension/config, a moving-branch
+`GIT CLONE`, a privileged `RUN`, and an artifact saved outside
+the repo grade medium. Container work is the intended shape —
+plain Earthly `RUN`, a plain `local_resource`/`custom_build`
+command, and Skaffold container hooks stay clean, a dangerous
+`local_resource` command grades high. Pinned (tag/commit)
+remote refs stay clean; plaintext secrets grade `SEC005` and
+never echo.
+Kubernetes deploy config surfaces as `EXE034` — "helm install /
+kustomize build / helmfile sync" is the other first instruction
+in a fresh clone: a `Chart.yaml` dependency or helmfile
+repository decides where chart code is fetched from, a
+Kustomize remote base following a moving branch decides what
+manifests apply, a helmfile hook runs on the operator's
+machine, and a `secretGenerator` literal is a committed
+plaintext secret. A dangerous hook command, plaintext http,
+and a credential file pulled into a generated secret grade
+high; a plain hook command, an unpinned remote base/chart, a
+wildcard chart version, and an absolute local path grade
+medium. The intended shapes stay clean: https/oci/`@alias`
+repositories, exact or ranged chart versions, tag/commit-pinned
+remote bases, local bases and charts (`../` monorepo paths
+included), and in-tree generator files; plaintext secrets
+grade `SEC005` and never echo. A bare `values.yaml` elsewhere
+stays undiscovered.
+Hosting platform config surfaces as `EXE035` — "deploy it" /
+"run it locally" is the other first instruction in a fresh
+clone: a Netlify/Vercel/Wrangler build (or install/dev)
+command and a Firebase `predeploy`/`postdeploy` hook are shell
+commands on the operator's machine, and the env/vars blocks
+are where plaintext secrets get committed. A dangerous
+(network/credential/interpreter) command grades high; an
+absolute entry/base/plugin path grades medium. A plain build
+command — including the canonical Firebase
+`npm --prefix "$RESOURCE_DIR" run build` — is the intended
+shape and stays clean, as do registry/local Netlify plugins
+and referenced secrets (Vercel `@name`); plaintext secrets
+grade `SEC005` and never echo. A `netlify.json` or
+`vercel.toml` elsewhere stays undiscovered.
+Deno config surfaces as `EXE036` — "deno task dev" /
+"deno test" is the other first instruction in a fresh clone:
+task commands are shell commands, the import map decides
+where a bare specifier actually resolves, and lint plugins
+load as code. A dangerous (network/credential/interpreter)
+task, a plaintext-http specifier, and an embedded `data:`
+specifier grade high; an unpinned `jsr:`/`npm:`/https
+specifier and an absolute workspace/exports/patch path grade
+medium. A plain task, a version-pinned specifier, and an
+in-tree relative import are the intended shapes and stay
+clean; plaintext secrets grade `SEC005` and never echo. A
+bare `import_map.json` elsewhere stays undiscovered.
+PaaS deploy config surfaces as `EXE037` — "deploy it" is
+the other first instruction in a fresh clone: Fly, Render,
+Railway, and Heroku (`Procfile`) build, release, and start
+commands are shell commands (Fly's `release_command` runs
+on a deploy machine with the app's secrets in reach), a Fly
+build image is pulled code, and the env blocks are where
+plaintext secrets get committed. A dangerous
+(network/credential/interpreter) command grades high; an
+unpinned (`:latest` or untagged) build image and an
+absolute dockerfile/root path grade medium. A plain
+build/start/release command, a tag- or digest-pinned image,
+and a Render env var left to sync (`sync: false`) or
+generated are the intended shapes and stay clean; plaintext
+secrets grade `SEC005` and never echo. A `fly.json`,
+`render.json`, `railway.yaml`, or lowercase `procfile`
+elsewhere stays undiscovered.
+Serverless / Pulumi config surfaces as `EXE038` — "sls
+deploy" / "pulumi up" is the other first instruction in a
+fresh clone: Serverless plugins load as code on every
+command, `custom.scripts` hooks run shell on package/deploy,
+Pulumi's `main` names the program `pulumi up` executes, and
+stack config (`Pulumi.<stack>.yaml`) is where plaintext
+secrets sit beside the encrypted ones. A dangerous
+(network/credential/interpreter) hook command grades high;
+a plugin, handler, or `main` pointing outside the repo
+grades medium. A plain plugin name, a plain hook command,
+an in-tree handler/`main`, `${env:...}`/`${ssm:...}`
+references, and Pulumi `secure:` values are the intended
+shapes and stay clean; plaintext secrets grade `SEC005`
+and never echo. A lowercase `pulumi.yaml` or a
+`serverless.toml` elsewhere stays undiscovered.
 None of it is taxed per turn — it runs once, not every turn.
 
 ## CI
@@ -465,6 +849,32 @@ fingerprints include file paths.
 - [x] package-manager lifecycle audit (`package.json` preinstall/install/postinstall/prepare + pack/publish hooks and `composer.json` `*-cmd` events `EXE011` — delegation via `npm run <script>` / `@<script>` resolved, chains judged per segment; husky/patch-package/only-allow/Prisma/Nuxt prepare/native builds/build-only prepare/Laravel skeleton clean, manual scripts unflagged)
 - [x] hook-manager config audit (lefthook `run:`/`files:` + `.lefthook/<hook>/` scripts + unpinned `remotes:`, lint-staged `.lintstagedrc*`/package.json key, simple-git-hooks JSON/package.json key `EXE012` — lone formatters with `{staged_files}`, runner lint-staged/commitlint, and tag/sha-pinned remotes clean; JS lint-staged configs discovered for the line rules)
 - [x] dev-environment shell audit (devbox `shell.init_hook` + flox `[hook] on-activate`/`[profile]` `EXE013` — `devbox run <script>` delegation and called function bodies resolved, plaintext `env`/`[vars]` secrets `SEC005`; manual scripts/services, echo/export/alias, guarded bare installs, venv creation/activation, and uncalled functions clean, bare `manifest.toml` undiscovered)
+- [x] Nix dev-shell audit (flake/shell `shellHook` + devenv `enterShell` `EXE014`, both string spellings — `${pkgs.curl}/bin/curl` interpolation and called function bodies resolved, plaintext devenv `env` secrets `SEC005`; packages/echo/export/alias/guarded bare installs/venv creation/activation/commented and non-literal hooks/uncalled functions clean, other `.nix` files undiscovered)
+- [x] proto toolchain audit (`.prototools` `[env]` execution vars, command-shadowing `[shell.aliases]`, unpinned/http plugin locators, `url-rewrites` download redirection, weakened download TLS `EXE015`, plaintext env secrets `SEC005`; plain pins, ordinary env/dotenv file, non-shadowing aliases, and version-pinned plugins clean)
+- [x] agent-environment setup audit (Cursor `.cursor/environment.json` install/start/terminals + `.cursor/worktrees.json` setup, Codex `.codex/environments/*.toml` setup/cleanup, Copilot `copilot-setup-steps.yml`/`copilot-code-review.yml` run steps/unpinned actions/write permissions/self-hosted runners `EXE016`, plaintext `env:` secrets `SEC005`; bare installs, docker service/compose start, dev-server terminals, `.env` seeding, tag-pinned actions, `contents: read`, and ordinary workflows clean)
+- [x] editor project-local config audit (Neovim/Vim `exrc` `.nvim.lua`/`.nvimrc`/`.exrc` process-spawning lines, Emacs `.dir-locals.el` `eval` process/URL/load forms, VS Code terminal/automation profiles + terminal env + non-interpreter `python.defaultInterpreterPath`, Zed terminal shell/env + language-server binary + external formatter `EXE017`, plaintext terminal-env secrets `SEC005`; option-setting exrc, property/defun `eval`, system-shell profiles with login args, `.venv` interpreter, and `node_modules` servers/formatters clean)
+- [x] build-time code audit (`setup.py`/`build.rs` process/network lines, `pyproject.toml` `backend-path` + direct-URL build requirements + Hatch hook paths, `.cargo/config.toml` repo-program `runner`/`rustc-wrapper`/`linker` + execution-bearing `[env]` `EXE018`, plaintext cargo `[env]` secrets `SEC005`; declarative `setup()`, `cc::Build`, pinned index backend, bare/absolute system tools, plain `[env]` clean)
+- [x] package-manager config audit (`.npmrc` repo-program `script-shell`/`node-options` preload/redirected default registry/`strict-ssl=false`, `.yarnrc.yml` nonstandard `yarnPath`/plugins/http whitelist, `.pnpmfile.cjs` process/network hook lines, `bunfig.toml` outside-project `preload`/`[install]` registry `EXE019`, plaintext registry tokens `SEC005`; pinned `.yarn/releases` yarn, checksummed `.yarn/plugins/`, scoped private registries, known registries/mirrors, env-referenced tokens, system shell, memory-only `node-options`, pure manifest-mutating pnpmfile, in-tree bun test preload clean)
+- [x] Python package-source audit (requirements `--index-url`/`--extra-index-url`/`--trusted-host`/direct-URL + unpinned-VCS deps/`--find-links`/`--global-option`, `uv.toml` + `[tool.uv]` default index/`allow-insecure-host`/`python-install-mirror`, Poetry sources, Pipfile `[[source]]` `verify_ssl = false` `EXE020`, plaintext index passwords `SEC005`; PyPI/known mirrors, PyTorch/NVIDIA extra indexes, explicit uv/Poetry indexes, hash/sha-pinned and local path/editable/workspace deps clean, bare `notes.txt` undiscovered)
+- [x] Go/Cargo dependency-source audit (`go.mod` fork/outside `replace`, `go.work` outside `use`, `Cargo.toml` unpinned git + outside path + `[patch]` dependencies + custom build script, `.cargo/config.toml` crates-io source replacement + repo credential provider `EXE021`, plaintext registry tokens `SEC005`; same-module/in-tree replace, rev-pinned git, in-tree path/workspace, vendored sources, known mirrors clean)
+- [x] Ruby/JVM/.NET/PHP dependency-source audit (Gemfile source/unpinned git + outside path + evaluation process/network, `.gemrc`/`.bundle/config` mirrors + TLS, pom `central` redefinition, Gradle http maven/`mavenCentral` override/remote `apply from:`/`allowInsecureProtocol`, nuget.config default-feed replacement, Composer packagist disabled + `secure-http`/`disable-tls`, Gradle/Maven wrapper downloads `EXE022`, plaintext credentials `SEC005`; scoped private feeds, known registries/mirrors, ref-pinned git gems, in-tree path deps, env credentials, sha256-pinned wrappers clean, bare `*.properties` undiscovered)
+- [x] JS dependency-spec audit (`package.json` unpinned git/`github:` shorthand, http/off-registry tarballs, outside `file:`/`link:`/patch/workspace, `overrides`/`resolutions`/`pnpm.overrides` swaps `EXE023`, URL passwords `SEC005`; registry ranges, `npm:` aliases, `workspace:`/`catalog:`, in-tree paths, sha/`#semver:`-pinned git, known-registry tarballs, version-range overrides clean)
+- [x] task-runner parse-time audit (`Makefile`/`.mk` `$(shell …)`/`!=` + repo-program `SHELL` + outside `include`, `justfile` backtick assignments + repo-program `set shell` + outside `import`, `Taskfile.yml` remote includes without checksum/http + outside includes + dangerous `sh:` vars `EXE024`; ordinary recipes, version probes, system shells, in-tree includes, checksum-pinned remote includes clean)
+- [x] git submodule audit (`.gitmodules` command-executing `<transport>::` + dash-url/ssh-host option injection + plaintext http/git/ftp + local-path clone + name/path escape + duplicate path `EXE025`; https/ssh/scp-like and relative `../` URLs, branch/shallow/update modes — including git-ignored `update = !command` — clean, URL passwords `SEC005`)
+
+- [x] GitHub Actions audit (`.github/workflows/*.yml` + composite `action.yml`: privileged-trigger PR-head checkout, user-controlled context interpolated into `run:`, `permissions: write-all`, self-hosted runner behind an untrusted trigger, moving-ref/unpinned-Docker actions `EXE027`, plaintext `env:` secrets `SEC005`; tag/sha-pinned actions, scoped write permissions, PR labeler without checkout, self-hosted behind push, `env:`-passed contexts clean)
+- [x] Non-GitHub CI audit (GitLab/CircleCI/Jenkins/Azure/Bitbucket/Drone/Buildkite/Travis/AppVeyor: remote include, moving-ref library/orb/plugin, unpinned pipe/image, privileged step/docker-socket mount, `persistCredentials`, macro/GString/parameter injection `EXE028`, plaintext `variables:` secrets `SEC005`; local includes, pinned refs/images, env-referenced values, single-quoted `sh` clean)
+- [x] native-build configure-time audit (CMake `execute_process`/FetchContent/`file(DOWNLOAD)`, Meson `run_command` + `subprojects/*.wrap`, Bazel `http_archive`/`git_repository` + `.bazelrc` `--run_under`/`--credential_helper`: dangerous configure command or http fetch high, repo program at configure time, moving git ref, hash-less archive, outside include/repository medium `EXE029`, plaintext secrets `SEC005`; ordinary targets, `find_package`, version probes, hash/commit-pinned fetches, in-tree includes clean, bare `*.wrap`/`BUILD.bazel` undiscovered)
+- [x] Terraform/OpenTofu audit (`*.tf`/`*.tofu` `local-exec` provisioner + `external` data source, module `source` moving-ref/unversioned-registry/archive/outside, Terragrunt hooks + source, `.terraformrc` provider mirror/credentials, committed `*.tfvars`: dangerous command or plaintext http high, plain plan/apply command and unpinned fetch medium `EXE030`, plaintext secrets `SEC005`; ordinary resources, versioned registry and tag/commit-pinned git modules, local modules, variable-referenced secrets clean, bare `*.hcl` undiscovered)
+- [x] Vagrant/Packer audit (`Vagrantfile` host Ruby/triggers/auto-installed plugins/`box_url`/synced host root, `*.pkr.hcl` `shell-local` provisioner/post-processor + `required_plugins` source/version, committed `*.pkrvars.hcl`: dangerous command/plaintext http/synced credential dir high, plain host command/custom or unversioned fetch/outside synced path medium `EXE031`, plaintext secrets `SEC005`; named boxes, plain guest provisioning, versioned HashiCorp plugins, in-tree synced folders clean, bare `*.hcl` undiscovered)
+- [x] Ansible audit (`ansible.cfg` plugin/module paths + vault password script + host-key checking + SSH `ProxyCommand`, playbook/role `delegate_to: localhost`/`local_action`/`lookup('pipe')` controller commands, http fetch + moving git checkout + credential copy, unpinned Galaxy `requirements.yml`: dangerous command/plaintext http/credential copy high, plain controller command/repo plugin code/disabled host-key checking/unpinned fetch medium `EXE032`, plaintext secrets `SEC005`; plain remote tasks, https fetches, tag-pinned checkouts, pinned Galaxy requirements, in-tree roles, vault-referenced secrets clean, bare `*.yml` undiscovered)
+- [x] Local dev orchestration audit (Earthfile `LOCALLY` host `RUN` + remote `FROM`/`IMPORT` + moving-branch `GIT CLONE` + artifact saved outside the repo, Tiltfile load-time `local()` + `ext://` extensions + dangerous `local_resource`/`custom_build` commands, Skaffold host hooks + custom `buildCommand` + unpinned remote `requires`: dangerous host command/plaintext http high, plain host command/unpinned remote fetch medium `EXE033`, plaintext secrets `SEC005`; plain container `RUN`, plain dev-server/build commands, container hooks, pinned remote refs clean)
+- [x] Kubernetes deploy audit (`Chart.yaml` dependencies + helmfile repositories/releases/hooks, Kustomize remote bases/`helmCharts`/`secretGenerator`: dangerous hook command/plaintext http/credential file into a generated secret high, plain hook command/unpinned remote base/wildcard chart version medium `EXE034`, plaintext secrets `SEC005`; https/oci repositories, exact or ranged versions, pinned remote bases, local bases/charts clean, bare `values.yaml` undiscovered)
+- [x] Hosting platform audit (Netlify/Vercel/Wrangler build/install/dev commands + Firebase `predeploy`/`postdeploy` hooks + env/vars blocks: dangerous command high, absolute entry/base/plugin path medium `EXE035`, plaintext secrets `SEC005`; plain build commands, registry/local plugins, referenced `@name` secrets clean, `netlify.json`/`vercel.toml` undiscovered)
+- [x] Deno config audit (`deno.json(c)` task commands + import-map specifiers + lint plugins + workspace/exports paths: dangerous task/plaintext-http/`data:` specifier high, unpinned `jsr:`/`npm:`/https specifier and absolute path medium `EXE036`, plaintext secrets `SEC005`; plain tasks, version-pinned specifiers, in-tree relative imports clean, bare `import_map.json` undiscovered)
+- [x] Serverless/Pulumi audit (`serverless.yml|yaml|json` plugins + `custom.scripts` hooks + handlers, `Pulumi.yaml` `main`, `Pulumi.<stack>.yaml` stack config: dangerous hook command high, outside-the-repo plugin/handler/`main` medium `EXE038`, plaintext secrets `SEC005`; plain/local plugins, plain hook commands, in-tree paths, `${env:...}`/`${ssm:...}` references, Pulumi `secure:` values clean, lowercase `pulumi.yaml`/`serverless.toml` undiscovered)
+- [x] PaaS deploy audit (`fly.toml` release/process commands + build image, `render.yaml` build/start commands + `envVars`, `railway.json|toml` build/start commands, `Procfile` process commands: dangerous command high, unpinned build image and absolute dockerfile/root path medium `EXE037`, plaintext secrets `SEC005`; plain commands, pinned image, `sync: false`/generated env vars clean, `fly.json`/`render.json`/`railway.yaml`/lowercase `procfile` undiscovered)
+- [x] container-config audit (Dockerfile/Containerfile + compose host-escape shapes: privileged, host namespaces, `SYS_ADMIN` caps, unconfined seccomp/AppArmor, docker-socket/host-root/credential binds, host devices, remote/outside build context, unpinned remote `ADD`, `RUN --security=insecure`/`--network=host`, credential `COPY` `EXE026`, plaintext environment secrets `SEC005`; ordinary images/ports, named volumes, in-tree binds, `env_file: .env`, env-referenced values, checksum-pinned `ADD` clean)
 
 ## License
 
